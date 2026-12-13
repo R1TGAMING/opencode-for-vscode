@@ -30,6 +30,8 @@
 	let modelQuery = '';
 	/** @type {string[]} */
 	let skills = [];
+	/** @type {Array<{id:string,name:string,size:number}>} */
+	let uploads = [];
 	let dragging = false;
 	const seenDeltas = new Map();
 
@@ -283,11 +285,12 @@
 		const st = { selStart: inputText.length, selEnd: inputText.length };
 		const el = h(`<div class="composer">
 			<div class="active-file">${state.activeFile ? `<span class="chip">&lt;/&gt; ${esc(state.activeFile)}</span><button class="icon" data-msg="dropActive" title="Exclude active file">&#x2715;</button>` : ''}</div>
+			<div class="attach-row" id="uploadRow"></div>
 			<textarea id="input" rows="2" placeholder="@ files &middot; / skills &middot; shift+tab ask/auto">${esc(inputText)}</textarea>
 			<div class="mention" id="mention" hidden></div>
 			<div class="toolbar">
 				<div class="tb-left">
-					<button class="icon plus" data-msg="mention" title="Attach file">+</button>
+					<button class="icon plus" data-msg="pickUpload" title="Upload file">+</button>
 					<button class="pill agent" id="agentBtn" data-popover-anchor title="Agent">/ ${esc(agent)}</button>
 					<span class="divider"></span>
 					<div class="chips" id="attachChips"></div>
@@ -325,6 +328,15 @@
 				render();
 			};
 			chipBox.appendChild(chip);
+		}
+		const uploadRow = el.querySelector('#uploadRow');
+		for (const u of uploads) {
+			const chip = h(`<span class="chip upload-chip"><span class="chip-label">&#x1F4CE; ${esc(u.name)}</span><button class="x" title="Remove">&#x2715;</button></span>`);
+			chip.querySelector('.x').onclick = () => {
+				uploads = uploads.filter((x) => x.id !== u.id);
+				render();
+			};
+			uploadRow.appendChild(chip);
 		}
 		for (const id of skills) {
 			const chip = h(`<span class="chip skill-chip"><span class="chip-label">/${esc(id)}</span><button class="x" title="Remove">&#x2715;</button></span>`);
@@ -664,10 +676,11 @@
 		if (state.activeFile && !all.some((c) => c.path === state.activeFile)) {
 			all.unshift({ path: state.activeFile, name: state.activeFile.split('/').pop() });
 		}
-		send({ type: 'prompt', text, chips: all, skills: skills.slice() });
+		send({ type: 'prompt', text, chips: all, skills: skills.slice(), uploads: uploads.map((u) => u.id) });
 		inputText = '';
 		chips = [];
 		skills = [];
+		uploads = [];
 		render();
 	}
 
@@ -749,7 +762,8 @@
 		if (promptBtn) {
 			const text = promptBtn.dataset.prompt;
 			const ch = state.activeFile ? [{ path: state.activeFile, name: state.activeFile.split('/').pop() }] : [];
-			send({ type: 'prompt', text, chips: ch, skills: [] });
+			send({ type: 'prompt', text, chips: ch, skills: [], uploads: uploads.map((u) => u.id) });
+			uploads = [];
 			return;
 		}
 		const msgBtn = t.closest('[data-msg]');
@@ -872,6 +886,10 @@
 				break;
 			case 'chip':
 				chips.push(msg.chip);
+				render();
+				break;
+			case 'upload':
+				uploads.push(msg.upload);
 				render();
 				break;
 			case 'focus': {

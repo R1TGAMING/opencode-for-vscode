@@ -696,6 +696,18 @@ button {
 	display: none;
 }
 
+/* Uploads get their own wrapping row; the toolbar stays a single row. */
+.attach-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding: 6px 10px 0;
+}
+
+.attach-row:empty {
+	display: none;
+}
+
 .active-file .icon {
 	width: 16px;
 	height: 16px;
@@ -747,6 +759,7 @@ button {
 
 .tb-left {
 	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 }
 
@@ -760,14 +773,20 @@ button {
 }
 
 .tb-left .chips {
-	overflow: hidden;
+	overflow-x: auto;
+	overflow-y: hidden;
 	flex-wrap: nowrap;
 	min-width: 0;
+	scrollbar-width: none;
+}
+
+.tb-left .chips::-webkit-scrollbar {
+	display: none;
 }
 
 .tb-left .chips .chip {
-	flex-shrink: 1;
-	max-width: 150px;
+	flex-shrink: 0;
+	max-width: 160px;
 }
 
 .tb-right {
@@ -1176,6 +1195,10 @@ button {
 	flex: 1;
 }
 
+.chip.upload-chip {
+	background: var(--oc-bg-hover);
+	border-color: #52525b;
+  
 /* ---------- loading ---------- */
 
 .spinner {

@@ -119,6 +119,12 @@ export interface SkillEntry {
 	description?: string;
 }
 
+export interface UploadRef {
+	id: string;
+	name: string;
+	size: number;
+}
+
 export interface McpEntry {
 	name: string;
 	status: 'connected' | 'pending' | 'disabled' | 'failed' | 'needs_auth' | string;
@@ -131,11 +137,13 @@ export type HostMessage =
 	| { type: 'delta'; messageID: string; key: string; kind: 'text' | 'reasoning'; text: string }
 	| { type: 'item'; messageID: string; key: string; item: Item }
 	| { type: 'files'; queryId: number; items: FileEntry[] }
-	| { type: 'chip'; chip: ContextChip };
+	| { type: 'chip'; chip: ContextChip }
+	| { type: 'upload'; upload: UploadRef };
 
 export type WebviewMessage =
 	| { type: 'ready' }
-	| { type: 'prompt'; text: string; chips: ContextChip[]; skills?: string[] }
+	| { type: 'prompt'; text: string; chips: ContextChip[]; skills?: string[]; uploads?: string[] }
+	| { type: 'pickUpload' }
 	| { type: 'abort' }
 	| { type: 'newSession' }
 	| { type: 'switchSession'; sessionID: string }
