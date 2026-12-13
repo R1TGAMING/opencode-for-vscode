@@ -144,6 +144,8 @@ export class ChatController {
 				}
 				await new Promise((r) => setTimeout(r, 500));
 			}
+			// The server indexes skills lazily, so the first answer can be partial.
+			void this.refreshSkills();
 			await this.refreshSessions();
 			const first = this.state.sessions[0];
 			if (first) {
@@ -153,6 +155,31 @@ export class ChatController {
 			}
 		} catch (err: any) {
 			this.patch({ error: { message: err.message || String(err), action: 'retry' } });
+		}
+	}
+
+	private async refreshSkills(): Promise<void> {
+		if (!this.client) {
+			return;
+		}
+		// Skills keep growing while the server indexes; poll until the count settles.
+		let last = -1;
+		for (let attempt = 0; attempt < 12; attempt++) {
+			const res = await this.client.listSkills().catch(() => undefined);
+			const rows = res?.data || [];
+			if (rows.length !== last) {
+				last = rows.length;
+				this.patch({ skills: rows.map((s: any) => ({ id: s.id, name: s.name, description: s.description })) });
+			}
+			if (rows.length) {
+				await new Promise((r) => setTimeout(r, 1000));
+				const again = await this.client.listSkills().catch(() => undefined);
+				if ((again?.data?.length || 0) <= rows.length) {
+					break;
+				}
+			} else {
+				await new Promise((r) => setTimeout(r, 500));
+			}
 		}
 	}
 
@@ -370,6 +397,9 @@ export class ChatController {
 				break;
 			case 'mcp.status.changed':
 				void this.refreshMcp();
+				break;
+			case 'skill.updated':
+				void this.refreshSkills();
 				break;
 			default:
 				break;
