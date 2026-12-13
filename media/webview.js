@@ -1,0 +1,811 @@
+// @ts-check
+// Webview UI. Plain DOM, no framework. Talks to the extension host through postMessage.
+(function () {
+	const vscode = acquireVsCodeApi();
+	const app = document.getElementById('app');
+	const isPanel = app.dataset.media === 'panel';
+
+	/** @type {any} */
+	let state = {
+		connected: false,
+		port: null,
+		session: null,
+		sessions: [],
+		agents: [],
+		models: [],
+		skills: [],
+		mcp: [],
+		mode: 'ask',
+		busy: false,
+		messages: [],
+		permissions: [],
+		activeFile: null,
+		error: null,
+	};
+	/** @type {Array<{path:string,name:string,start?:number,end?:number}>} */
+	let chips = [];
+	let inputText = '';
+	let mention = { open: false, kind: 'file', query: '', items: [], index: 0, queryId: 0, start: 0 };
+	let mcpOpen = false;
+	/** @type {string[]} */
+	let skills = [];
+	let dragging = false;
+	const seenDeltas = new Map();
+
+	const esc = (s) =>
+		String(s ?? '')
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;');
+
+	function h(html) {
+		const t = document.createElement('template');
+		t.innerHTML = html.trim();
+		return t.content.firstElementChild;
+	}
+
+	// ---------- markdown-ish ----------
+
+	function renderMarkdown(text) {
+		const parts = [];
+		const fence = /```(\w*)\n([\s\S]*?)```/g;
+		let last = 0;
+		let m;
+		while ((m = fence.exec(text))) {
+			parts.push({ t: 'text', v: text.slice(last, m.index) });
+			parts.push({ t: 'code', lang: m[1], v: m[2] });
+			last = m.index + m[0].length;
+		}
+		parts.push({ t: 'text', v: text.slice(last) });
+		return parts
+			.map((p) => {
+				if (p.t === 'code') {
+					const blockId = 'c' + Math.random().toString(36).slice(2);
+					return `<div class="code-block"><div class="code-head"><span>${esc(p.lang || 'text')}</span><button class="copy" data-copy="${blockId}">Copy</button></div><pre id="${blockId}">${esc(p.v)}</pre></div>`;
+				}
+				return inlineMd(p.v);
+			})
+			.join('');
+	}
+
+	function inlineMd(s) {
+		let out = esc(s);
+		out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+		out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+		out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2">$1</a>');
+		return out.replace(/\n{3,}/g, '\n\n').replace(/\n/g, '<br/>');
+	}
+
+	// ---------- render ----------
+
+	function render() {
+		if (!state.connected && state.error) {
+			app.innerHTML = '';
+			app.appendChild(renderError());
+			return;
+		}
+		app.innerHTML = '';
+		app.appendChild(renderSubHeader());
+		const scroll = h(`<div class="scroll" id="scroll"></div>`);
+		if (!state.messages.length) {
+			scroll.appendChild(renderEmpty());
+		} else {
+			for (const msg of state.messages) {
+				scroll.appendChild(msg.role === 'user' ? renderUser(msg) : renderAssistant(msg));
+			}
+			for (const perm of state.permissions) {
+				scroll.appendChild(renderPermission(perm));
+			}
+		}
+		app.appendChild(scroll);
+		app.appendChild(renderComposer());
+		requestAnimationFrame(() => {
+			const backdrop = document.getElementById('mcpBackdrop');
+			if (backdrop) {
+				backdrop.onclick = () => closeMcp();
+			}
+		});
+		if (mcpOpen) {
+			const pop = document.getElementById('mcpPop');
+			if (pop) {
+				pop.hidden = false;
+				pop.classList.add('mcp-card');
+				drawMcp(pop);
+			}
+		}
+		requestAnimationFrame(() => {
+			const s = document.getElementById('scroll');
+			if (s) {
+				s.scrollTop = s.scrollHeight;
+			}
+		});
+	}
+
+	function renderTopBar() {
+		return h(`<div class="topbar"></div>`);
+	}
+
+	function renderSubHeader() {
+		const title = state.session?.title || 'Untitled';
+		const dot = state.connected ? 'ok' : 'off';
+		return h(`<div class="subhead">
+			<span class="dot ${dot}"></span>
+			<span class="port">${state.port ? ':' + state.port : ''}</span>
+			<span class="sess-title">${esc(title)}</span>
+			<div class="sub-actions">
+				${isPanel ? '' : '<button class="icon" data-msg="openInEditor" title="Open in editor tab">&#x26F6;</button>'}
+				<button class="icon" data-msg="openConfig" title="Open opencode.json">&#x2699;</button>
+				<button class="icon" id="historyBtn" data-popover-anchor title="Session history">&#x1F551;</button>
+				<button class="icon" data-msg="newSession" title="New session">+</button>
+			</div>
+		</div>`);
+	}
+
+	function renderError() {
+		const action = state.error?.action === 'settings' ? 'configure' : 'retry';
+		const label = action === 'configure' ? 'Set opencode.binaryPath' : 'Retry';
+		return h(`<div class="error-view">
+			<div class="error-card">
+				<div class="error-title">OpenCode server unavailable</div>
+				<div class="error-body">${esc(state.error?.message || 'Unknown error')}</div>
+				<button class="btn primary" data-msg="${action}">${label}</button>
+			</div>
+		</div>`);
+	}
+
+	function renderEmpty() {
+		return h(`<div class="empty">
+			<div class="emblem">&#x25A0;</div>
+			<div class="wordmark">OpenCode</div>
+			<div class="tagline">Ready to code?<br/>Let's write something worth deploying.</div>
+			${state.mode === 'auto'
+				? '<div class="mode-card"><div class="mode-head"><span>&#x26A1; Auto mode is enabled</span><button class="icon" data-msg="setAsk">&#x2715;</button></div><div class="mode-body">Tool calls run without asking. Switch to Ask to review each command and edit first.</div><button class="link" data-msg="openConfig">Configure opencode.json</button></div>'
+				: '<div class="mode-card"><div class="mode-head"><span>Ask mode is active</span><button class="icon" data-msg="setAuto">&#x2715;</button></div><div class="mode-body">OpenCode will pause for your approval before running commands or editing files.</div><button class="link" data-msg="openConfig">Configure opencode.json</button></div>'}
+			<button class="starter" data-prompt="Explain this codebase's architecture">Explain this codebase's architecture</button>
+			<button class="starter" data-prompt="Find and fix any bugs in the current file">Find and fix any bugs in the current file</button>
+			<button class="starter" data-prompt="Write a summary of the changes in this repo">Write a summary of the changes in this repo</button>
+		</div>`);
+	}
+
+	function chipHtml(c) {
+		const label = c.start ? `${c.name}#L${c.start}-${c.end ?? c.start}` : c.name;
+		return `<span class="chip"><span class="chip-label">&lt;/&gt; ${esc(label)}</span></span>`;
+	}
+
+	function renderUser(msg) {
+		const time = new Date(msg.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		return h(`<div class="node user">
+			<div class="user-time">${esc(time)}</div>
+			<div class="user-card">
+				${msg.chips && msg.chips.length ? `<div class="chips">${msg.chips.map(chipHtml).join('')}</div>` : ''}
+				<div class="user-text">${inlineMd(msg.text || '')}</div>
+			</div>
+		</div>`);
+	}
+
+	function renderAssistant(msg) {
+		const items = msg.items || [];
+		const el = h(`<div class="node assistant" data-mid="${esc(msg.id)}">
+			${items.map(renderItem).join('')}
+		</div>`);
+		// Seed delta buffers so a later stream continues after a full re-render.
+		for (const item of items) {
+			if (item.kind === 'text') {
+				const prose = el.querySelector(`.prose[data-key="${CSS.escape(item.key)}"]`);
+				if (prose) {
+					prose.dataset.raw = item.text || '';
+				}
+			} else if (item.kind === 'reasoning') {
+				const body = el.querySelector(`.reasoning[data-key="${CSS.escape(item.key)}"] .reason-body`);
+				if (body) {
+					body.dataset.raw = item.text || '';
+				}
+			}
+		}
+		return el;
+	}
+
+	function esc2(s) {
+		return String(s).replace(/"/g, '&quot;');
+	}
+
+	function renderItem(item) {
+		if (item.kind === 'reasoning') {
+			return `<details class="reasoning" data-key="${esc2(item.key)}"><summary><span class="dot muted"></span><span class="lbl">Thinking</span><span class="chev">&#x203A;</span></summary><div class="reason-body">${esc(item.text)}</div></details>`;
+		}
+		if (item.kind === 'tool') {
+			const target = toolTarget(item);
+			return `<details class="tool ${item.status}" data-key="${esc2(item.key)}">
+				<summary><span class="dot ${item.status === 'running' ? 'pulse' : ''}"></span><span class="tool-name">${esc(item.name)}</span><span class="tool-target">${esc(target)}</span><span class="chev">&#x203A;</span></summary>
+				<div class="tool-body">
+					<div class="io"><span class="io-lbl">IN</span><pre>${esc(JSON.stringify(item.input ?? item.inputText ?? {}, null, 2))}</pre></div>
+					${item.output ? `<div class="io"><span class="io-lbl">OUT</span><pre>${esc(item.output)}</pre></div>` : ''}
+					${item.error ? `<div class="io error"><span class="io-lbl">ERROR</span><pre>${esc(item.error)}</pre></div>` : ''}
+				</div>
+			</details>`;
+		}
+		const opened = item.streaming ? ' data-streaming="1"' : '';
+		return `<div class="prose" data-key="${esc2(item.key)}"${opened}>${renderMarkdown(item.text)}</div>`;
+	}
+
+	function toolTarget(item) {
+		const i = item.input || {};
+		const p = i.path || i.filePath || i.file || i.pattern || i.command || i.query;
+		if (typeof p !== 'string') {
+			return '';
+		}
+		return p.split('\n')[0].slice(0, 80);
+	}
+
+	function renderPermission(perm) {
+		const target = perm.resources?.[0] || perm.action;
+		return h(`<div class="perm">
+			<div class="perm-head">&#x26E1; Permission Required: ${esc(perm.action)}</div>
+			<div class="perm-target">${esc(target)}</div>
+			${perm.message ? `<div class="perm-msg">${esc(perm.message)}</div>` : ''}
+			<div class="perm-actions">
+				<button class="btn primary" data-perm="${esc(perm.id)}" data-decision="once">Allow</button>
+				<button class="btn secondary" data-perm="${esc(perm.id)}" data-decision="always">Allow Always</button>
+				<button class="btn ghost" data-perm="${esc(perm.id)}" data-decision="reject">Reject</button>
+			</div>
+		</div>`);
+	}
+
+	// ---------- composer ----------
+
+	function renderComposer() {
+		const agent = state.session?.agent || state.agents[0]?.id || 'build';
+		const model = state.session?.model;
+		const modelName = model ? modelLabel(model) : state.models[0]?.name || 'model';
+		const st = { selStart: inputText.length, selEnd: inputText.length };
+		const el = h(`<div class="composer">
+			<div class="active-file">${state.activeFile ? `<span class="chip">&lt;/&gt; ${esc(state.activeFile)}</span><button class="icon" data-msg="dropActive" title="Exclude active file">&#x2715;</button>` : ''}</div>
+			<textarea id="input" rows="2" placeholder="@ files &middot; / skills &middot; shift+tab ask/auto">${esc(inputText)}</textarea>
+			<div class="mention" id="mention" hidden></div>
+			<div class="mcp-backdrop" id="mcpBackdrop" hidden></div>
+			<div class="mcp-pop" id="mcpPop" hidden></div>
+			<div class="toolbar">
+				<div class="tb-left">
+					<button class="icon plus" data-msg="mention" title="Attach file">+</button>
+					<button class="pill agent" id="agentBtn" data-popover-anchor title="Agent">/ ${esc(agent)}</button>
+					<span class="divider"></span>
+					<div class="chips" id="attachChips"></div>
+				</div>
+				<div class="tb-right">
+					<button class="pill model" id="modelBtn" data-popover-anchor title="${esc(model ? model.providerID : '')}">${esc(modelName)}</button>
+					<button class="pill mode ${state.mode === 'auto' ? 'auto' : ''}" id="modeBtn">${state.mode === 'auto' ? '&#x26A1; Auto' : 'Ask'}</button>
+					<button class="submit ${state.busy ? 'stop' : ''}" id="submitBtn">${state.busy ? '&#x25A0;' : '&#x2191;'}</button>
+				</div>
+			</div>
+		</div>`);
+		const ta = el.querySelector('#input');
+		ta.value = inputText;
+		ta.oninput = () => {
+			inputText = ta.value;
+			ta.style.height = 'auto';
+			ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
+			detectMention(ta);
+		};
+		ta.onkeydown = (e) => onInputKey(e, ta);
+		setTimeout(() => {
+			ta.focus();
+			ta.selectionStart = ta.selectionEnd = ta.value.length;
+			ta.style.height = 'auto';
+			ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
+		}, 0);
+		const chipBox = el.querySelector('#attachChips');
+		for (const c of chips) {
+			const chip = h(`<span class="chip"><span class="chip-label">${esc(c.start ? `${c.name}#L${c.start}-${c.end ?? c.start}` : c.name)}</span><button class="x" title="Remove">&#x2715;</button></span>`);
+			chip.querySelector('.x').onclick = () => {
+				chips = chips.filter((x) => x !== c);
+				render();
+			};
+			chipBox.appendChild(chip);
+		}
+		for (const id of skills) {
+			const chip = h(`<span class="chip skill-chip"><span class="chip-label">/${esc(id)}</span><button class="x" title="Remove">&#x2715;</button></span>`);
+			chip.querySelector('.x').onclick = () => {
+				skills = skills.filter((x) => x !== id);
+				render();
+			};
+			chipBox.appendChild(chip);
+		}
+		el.querySelector('#submitBtn').onclick = () => (state.busy ? send({ type: 'abort' }) : submit());
+		el.querySelector('#modeBtn').onclick = () => toggleMode();
+		el.querySelector('#agentBtn').onclick = showAgentMenu;
+		el.querySelector('#modelBtn').onclick = showModelMenu;
+		requestAnimationFrame(() => {
+			const m = document.getElementById('mention');
+			if (mention.open && m) {
+				drawMention(m);
+			}
+		});
+		return el;
+	}
+
+	function modelLabel(ref) {
+		const m = state.models.find((x) => x.modelID === ref.id && x.providerID === ref.providerID) || state.models.find((x) => x.modelID === ref.id);
+		const base = m ? m.name : ref.id;
+		return ref.variant && ref.variant !== 'default' ? `${base} (${ref.variant})` : base;
+	}
+
+	// Hides the picker without a full re-render, so focus and caret stay put.
+	function closeMention() {
+		if (!mention.open) {
+			return;
+		}
+		mention.open = false;
+		const box = document.getElementById('mention');
+		if (box) {
+			box.hidden = true;
+			box.innerHTML = '';
+		}
+	}
+
+	// Triggers on a bare "@" or "/" token at the caret, for files and skills.
+	function detectMention(ta) {
+		const before = ta.value.slice(0, ta.selectionStart);
+		const at = before.lastIndexOf('@');
+		const slash = before.lastIndexOf('/');
+		const pos = Math.max(at, slash);
+		if (pos < 0 || !(pos === 0 || /\s/.test(before[pos - 1])) || /\s/.test(before.slice(pos + 1))) {
+			closeMention();
+			return;
+		}
+		mention.kind = before[pos] === '/' ? 'skill' : 'file';
+		mention.open = true;
+		mention.start = pos;
+		mention.query = before.slice(pos + 1);
+		mention.queryId++;
+		if (mention.kind === 'skill') {
+			const q = mention.query.toLowerCase();
+			// Pinned while the query can still become "mcp"; otherwise only real skills.
+			const pinned = !q || 'mcp'.startsWith(q) ? [{ id: 'mcp', name: 'mcp', description: 'MCP server status', panel: 'mcp' }] : [];
+			mention.items = pinned.concat(state.skills.filter((s) => s.id.toLowerCase().includes(q)).slice(0, 20));
+			mention.index = 0;
+			const box = document.getElementById('mention');
+			if (box) {
+				drawMention(box);
+			}
+			return;
+		}
+		const id = mention.queryId;
+		send(mention.query ? { type: 'findFiles', queryId: id, query: mention.query } : { type: 'listDir', queryId: id });
+	}
+
+	function mcpDot(status) {
+		if (status === 'connected') {
+			return '<span class="dot ok"></span>';
+		}
+		if (status === 'needs_auth') {
+			return '<span class="dot auth"></span>';
+		}
+		if (status === 'failed') {
+			return '<span class="dot bad"></span>';
+		}
+		return '<span class="dot muted"></span>';
+	}
+
+	function mcpLabel(status) {
+		return { connected: 'connected', needs_auth: 'needs auth', failed: 'broken', disabled: 'disabled', pending: 'pending' }[status] || status;
+	}
+
+	function drawMcp(host) {
+		if (!host) {
+			return;
+		}
+		const rows = state.mcp || [];
+		const connected = rows.filter((m) => m.status === 'connected').length;
+		const broken = rows.filter((m) => m.status === 'failed').length;
+		const auth = rows.filter((m) => m.status === 'needs_auth').length;
+		host.innerHTML = `<div class="mcp-head"><span>MCP Servers</span><span class="mcp-tally">${connected} up \u00b7 ${broken} broken \u00b7 ${auth} auth</span><button class="icon" id="mcpRefresh" title="Refresh">&#x21BB;</button><button class="icon" id="mcpClose" title="Close">&#x2715;</button></div>` +
+			(rows.length
+				? rows
+						.map(
+							(m) =>
+								`<div class="mcp-row ${esc(m.status)}">${mcpDot(m.status)}<span class="mcp-name">${esc(m.name)}</span><span class="mcp-status">${esc(mcpLabel(m.status))}</span>${m.error ? `<div class="mcp-error">${esc(m.error)}</div>` : ''}</div>`,
+						)
+						.join('')
+				: '<div class="mcp-row muted"><span class="mcp-name">No MCP servers configured</span></div>');
+		const btn = host.querySelector('#mcpRefresh');
+		if (btn) {
+			btn.onclick = () => send({ type: 'refreshMcp' });
+		}
+		const close = host.querySelector('#mcpClose');
+		if (close) {
+			close.onclick = () => closeMcp();
+		}
+	}
+
+	// /mcp is a popup anchored above the composer, not a timeline card.
+	function flushMcp() {
+		mcpOpen = true;
+		mention.open = false;
+		const box = document.getElementById('mention');
+		if (box) {
+			box.hidden = true;
+			box.innerHTML = '';
+		}
+		// render() first so the composer reflects the text we just stripped.
+		render();
+		const pop = document.getElementById('mcpPop');
+		if (pop) {
+			pop.hidden = false;
+			pop.classList.add('mcp-card');
+			drawMcp(pop);
+		}
+		send({ type: 'refreshMcp' });
+	}
+
+	function closeMcp() {
+		mcpOpen = false;
+		const pop = document.getElementById('mcpPop');
+		if (pop) {
+			pop.hidden = true;
+			pop.innerHTML = '';
+		}
+		const backdrop = document.getElementById('mcpBackdrop');
+		if (backdrop) {
+			backdrop.hidden = true;
+		}
+	}
+
+	function drawMention(box) {
+		box.hidden = false;
+		if (mention.kind === 'skill') {
+			const row = (s, i) =>
+				`<div class="mention-item ${i === mention.index ? 'sel' : ''}" data-i="${i}"><span class="m-name">/${esc(s.id)}</span><span class="m-desc">${esc(s.description || '')}</span></div>`;
+			box.innerHTML = mention.items.map(row).join('') || '<div class="mention-item empty">No matching skills</div>';
+		} else {
+			box.innerHTML = mention.items.length
+				? mention.items
+						.map((f, i) => `<div class="mention-item ${i === mention.index ? 'sel' : ''}" data-i="${i}">${esc(f.path)}</div>`)
+						.join('')
+				: '<div class="mention-item empty">No files found</div>';
+		}
+		box.querySelectorAll('.mention-item[data-i]').forEach((row) => {
+			row.onclick = () => pickMention(Number(row.dataset.i));
+		});
+		const sel = box.querySelector('.mention-item.sel');
+		if (sel) {
+			const top = sel.offsetTop;
+			const bottom = top + sel.offsetHeight;
+			if (top < box.scrollTop) {
+				box.scrollTop = top;
+			} else if (bottom > box.scrollTop + box.clientHeight) {
+				box.scrollTop = bottom - box.clientHeight;
+			}
+		}
+	}
+
+	function pickMention(i) {
+		const picked = mention.items[i];
+		if (!picked) {
+			return;
+		}
+		const ta = document.getElementById('input');
+		const caret = ta.selectionStart;
+		inputText = inputText.slice(0, mention.start) + inputText.slice(caret);
+		if (picked.panel === 'mcp') {
+			// Selecting /mcp only renders the panel; it is not a prompt attachment.
+			flushMcp();
+			return;
+		}
+		if (mention.kind === 'skill') {
+			if (!skills.includes(picked.id)) {
+				skills.push(picked.id);
+			}
+		} else {
+			chips.push({ path: picked.path, name: picked.path.split('/').pop() });
+		}
+		mention.open = false;
+		render();
+	}
+
+	function onInputKey(e, ta) {
+		if (mention.open) {
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				mention.index = Math.min(mention.index + 1, mention.items.length - 1);
+				drawMention(document.getElementById('mention'));
+				return;
+			}
+			if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				mention.index = Math.max(mention.index - 1, 0);
+				drawMention(document.getElementById('mention'));
+				return;
+			}
+			if (e.key === 'Enter' || e.key === 'Tab') {
+				e.preventDefault();
+				pickMention(mention.index);
+				return;
+			}
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				closeMention();
+				return;
+			}
+		}
+		if (e.key === 'Escape' && mcpOpen) {
+			e.preventDefault();
+			closeMcp();
+			return;
+		}
+		if (e.key === 'Tab' && e.shiftKey) {
+			e.preventDefault();
+			toggleMode();
+			return;
+		}
+		if (e.key === 'Enter' && !e.shiftKey) {
+			e.preventDefault();
+			submit();
+		}
+	}
+
+	function toggleMode() {
+		send({ type: 'mode', mode: state.mode === 'auto' ? 'ask' : 'auto' });
+	}
+
+	function submit() {
+		const text = inputText.trim();
+		if (!text) {
+			return;
+		}
+		// Sending "/mcp" anywhere in the flow opens the panel instead of prompting.
+		if (/^\/mcp$/i.test(text)) {
+			inputText = '';
+			chips = [];
+			skills = [];
+			flushMcp();
+			return;
+		}
+		const all = chips.slice();
+		if (state.activeFile && !all.some((c) => c.path === state.activeFile)) {
+			all.unshift({ path: state.activeFile, name: state.activeFile.split('/').pop() });
+		}
+		send({ type: 'prompt', text, chips: all, skills: skills.slice() });
+		inputText = '';
+		chips = [];
+		skills = [];
+		render();
+	}
+
+	// ---------- popovers ----------
+
+	function closePopovers() {
+		document.querySelectorAll('.popover').forEach((p) => p.remove());
+	}
+
+	function popover(anchor, title, rows) {
+		closePopovers();
+		const box = h(`<div class="popover"><div class="pop-title">${esc(title)}</div><div class="pop-body"></div></div>`);
+		const body = box.querySelector('.pop-body');
+		for (const r of rows) {
+			const row = h(`<div class="pop-row ${r.active ? 'active' : ''}">${esc(r.label)}</div>`);
+			row.onclick = () => {
+				closePopovers();
+				r.onPick();
+			};
+			body.appendChild(row);
+		}
+		document.body.appendChild(box);
+		const rect = anchor.getBoundingClientRect();
+		box.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 260)) + 'px';
+		// Below the anchor when it fits, above only as a fallback. Header menus open downward.
+		const spaceBelow = window.innerHeight - rect.bottom - 8;
+		if (spaceBelow >= 180) {
+			box.style.top = rect.bottom + 6 + 'px';
+			box.style.maxHeight = Math.min(spaceBelow, 360) + 'px';
+		} else {
+			box.style.bottom = window.innerHeight - rect.top + 6 + 'px';
+			box.style.maxHeight = Math.min(rect.top - 14, 360) + 'px';
+		}
+	}
+
+	function showAgentMenu() {
+		popover(document.getElementById('agentBtn'), 'Agent', state.agents.map((a) => ({ label: a.name, active: a.id === state.session?.agent, onPick: () => send({ type: 'switchAgent', agent: a.id }) })));
+	}
+
+	function showModelMenu() {
+		popover(
+			document.getElementById('modelBtn'),
+			'Model',
+			state.models.map((m) => ({
+				label: m.providerID === 'opencode' ? m.name : `${m.providerID} / ${m.name}`,
+				active: state.session?.model?.modelID === m.modelID && state.session?.model?.providerID === m.providerID,
+				onPick: () => send({ type: 'switchModel', model: { id: m.modelID, providerID: m.providerID, variant: m.variants?.[0]?.id } }),
+			})),
+		);
+	}
+
+	function showHistory() {
+		popover(
+			document.getElementById('historyBtn'),
+			'Sessions',
+			state.sessions.slice(0, 30).map((s) => ({
+				label: s.title || s.id,
+				active: s.id === state.session?.id,
+				onPick: () => send({ type: 'switchSession', sessionID: s.id }),
+			})),
+		);
+	}
+
+	// ---------- events ----------
+
+	function send(msg) {
+		vscode.postMessage(msg);
+	}
+
+	app.addEventListener('click', (e) => {
+		const t = e.target;
+		if (!(t instanceof Element)) {
+			return;
+		}
+		const copyBtn = t.closest('[data-copy]');
+		if (copyBtn) {
+			const pre = document.getElementById(copyBtn.dataset.copy);
+			if (pre) {
+				navigator.clipboard.writeText(pre.textContent || '');
+				copyBtn.textContent = 'Copied';
+				setTimeout(() => (copyBtn.textContent = 'Copy'), 1200);
+			}
+			return;
+		}
+		const permBtn = t.closest('[data-perm]');
+		if (permBtn) {
+			send({ type: 'permissionReply', requestID: permBtn.dataset.perm, decision: permBtn.dataset.decision });
+			return;
+		}
+		const promptBtn = t.closest('[data-prompt]');
+		if (promptBtn) {
+			const text = promptBtn.dataset.prompt;
+			const ch = state.activeFile ? [{ path: state.activeFile, name: state.activeFile.split('/').pop() }] : [];
+			send({ type: 'prompt', text, chips: ch, skills: [] });
+			return;
+		}
+		const msgBtn = t.closest('[data-msg]');
+		if (msgBtn) {
+			const kind = msgBtn.dataset.msg;
+			if (kind === 'mention') {
+				const ta = document.getElementById('input');
+				ta.focus();
+				const pos = ta.selectionStart;
+				ta.value = ta.value.slice(0, pos) + '@' + ta.value.slice(pos);
+				inputText = ta.value;
+				ta.selectionStart = ta.selectionEnd = pos + 1;
+				detectMention(ta);
+				return;
+			}
+			if (kind === 'dropActive') {
+				state.activeFile = null;
+				render();
+				return;
+			}
+			if (kind === 'setAuto' || kind === 'setAsk') {
+				send({ type: 'mode', mode: kind === 'setAuto' ? 'auto' : 'ask' });
+				return;
+			}
+			send({ type: kind });
+			return;
+		}
+		if (t.id === 'historyBtn') {
+			showHistory();
+			return;
+		}
+		if (!t.closest('.popover') && !t.closest('[data-popover-anchor]')) {
+			closePopovers();
+		}
+	});
+
+	window.addEventListener('message', (e) => {
+		const msg = e.data;
+		switch (msg.type) {
+			case 'state':
+				Object.assign(state, msg.state);
+				render();
+				break;
+			case 'message':
+				state.messages.push(msg.message);
+				render();
+				break;
+			case 'delta': {
+				// Mirror into state so a full re-render keeps streamed text.
+				let sm = state.messages.find((m) => m.id === msg.messageID);
+				if (!sm) {
+					sm = { id: msg.messageID, role: 'assistant', time: Date.now(), items: [] };
+					state.messages.push(sm);
+				}
+				if (!sm.items) {
+					sm.items = [];
+				}
+				let si = sm.items.find((i) => i.key === msg.key);
+				if (!si) {
+					si = msg.kind === 'reasoning' ? { key: msg.key, kind: 'reasoning', text: '' } : { key: msg.key, kind: 'text', text: '' };
+					sm.items.push(si);
+				}
+				if (si.kind === 'text' || si.kind === 'reasoning') {
+					si.text += msg.text;
+				}
+				const el = document.querySelector(`.node.assistant[data-mid="${CSS.escape(msg.messageID)}"]`);
+				if (!el) {
+					render();
+					break;
+				}
+				if (msg.kind === 'reasoning') {
+					let body = el.querySelector(`.reasoning[data-key="${CSS.escape(msg.key)}"] .reason-body`);
+					if (!body) {
+						const det = h(`<details class="reasoning" data-key="${esc2(msg.key)}" open><summary><span class="dot muted"></span><span class="lbl">Thinking</span><span class="chev">&#x203A;</span></summary><div class="reason-body"></div></details>`);
+						el.appendChild(det);
+						body = det.querySelector('.reason-body');
+					}
+					body.dataset.raw = (body.dataset.raw || '') + msg.text;
+					body.textContent = body.dataset.raw;
+				} else {
+					let prose = el.querySelector(`.prose[data-key="${CSS.escape(msg.key)}"]`);
+					if (!prose) {
+						prose = h(`<div class="prose" data-key="${esc2(msg.key)}"></div>`);
+						el.appendChild(prose);
+					}
+					prose.dataset.raw = (prose.dataset.raw || '') + msg.text;
+					prose.innerHTML = renderMarkdown(prose.dataset.raw);
+				}
+				scrollToEnd();
+				break;
+			}
+			case 'item': {
+				const el = document.querySelector(`.node.assistant[data-mid="${CSS.escape(msg.messageID)}"]`);
+				if (!el) {
+					render();
+					break;
+				}
+				const old = el.querySelector(`[data-key="${CSS.escape(msg.key)}"]`);
+				const fresh = h(renderItem(msg.item));
+				if (old) {
+					if (old.tagName === 'DETAILS' && old.hasAttribute('open')) {
+						fresh.setAttribute('open', '');
+					}
+					old.replaceWith(fresh);
+				} else {
+					el.appendChild(fresh);
+				}
+				scrollToEnd();
+				break;
+			}
+			case 'files':
+				if (msg.queryId === mention.queryId) {
+					mention.items = msg.items;
+					mention.index = 0;
+					const box = document.getElementById('mention');
+					if (box) {
+						drawMention(box);
+					}
+				}
+				break;
+			case 'chip':
+				chips.push(msg.chip);
+				render();
+				break;
+			case 'focus': {
+				const ta = document.getElementById('input');
+				if (ta) {
+					ta.focus();
+				}
+				break;
+			}
+			default:
+				break;
+		}
+	});
+
+	function scrollToEnd() {
+		const s = document.getElementById('scroll');
+		if (s) {
+			s.scrollTop = s.scrollHeight;
+		}
+	}
+
+	render();
+	send({ type: 'ready' });
+})();

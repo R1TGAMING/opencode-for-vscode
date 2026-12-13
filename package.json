@@ -1,0 +1,128 @@
+{
+  "name": "opencode-for-vscode",
+  "displayName": "OpenCode",
+  "description": "OpenCode chat interface for VS Code, powered by your local opencode server.",
+  "version": "0.1.0",
+  "publisher": "opencode",
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "categories": [
+    "Other",
+    "Chat"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "opencode-sidebar",
+          "title": "OpenCode",
+          "icon": "media/opencode.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencode-sidebar": [
+        {
+          "type": "webview",
+          "id": "opencode.chat",
+          "name": "OpenCode"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opencode.openInEditorTab",
+        "title": "Open Chat in Editor Tab",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "opencode.addSelectionToChat",
+        "title": "Add Selection to Chat"
+      },
+      {
+        "command": "opencode.chat.focus",
+        "title": "Focus OpenCode Chat"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opencode.openInEditorTab",
+          "when": "view == opencode.chat",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "opencode.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "9_cutcopypaste@100"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "opencode.chat.focus",
+        "key": "ctrl+shift+o",
+        "mac": "cmd+shift+o"
+      },
+      {
+        "command": "opencode.addSelectionToChat",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "OpenCode",
+      "properties": {
+        "opencode.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the opencode binary. Leave empty to use `opencode` from PATH."
+        },
+        "opencode.serverUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Attach to an existing opencode server instead of spawning one, e.g. http://127.0.0.1:4096."
+        },
+        "opencode.password": {
+          "type": "string",
+          "default": "",
+          "description": "Password for an external opencode server. Prefer the OPENCODE_PASSWORD environment variable."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "webpack",
+    "watch": "webpack --watch",
+    "package": "webpack --mode production --devtool hidden-source-map",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test",
+    "test:unit": "tsc --ignoreConfig src/normalize.ts src/normalize.test.ts --outDir /tmp/oc-unit --module node16 --moduleResolution node16 --target es2022 --strict --skipLibCheck --types node && node --test /tmp/oc-unit/normalize.test.js"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.150.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "typescript-eslint": "^8.61.1",
+    "eslint": "^10.5.0",
+    "typescript": "^6.0.3",
+    "ts-loader": "^9.6.2",
+    "webpack": "^5.107.2",
+    "webpack-cli": "^7.0.3",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}
