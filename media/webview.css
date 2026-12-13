@@ -1035,10 +1035,10 @@ button {
 
 .mcp-pop {
 	position: fixed;
-	left: 50%;
-	top: 50%;
-	transform: translate(-50%, -50%);
+	inset: 0;
+	margin: auto;
 	width: min(340px, calc(100vw - 32px));
+	height: fit-content;
 	max-height: min(60vh, 420px);
 	overflow-y: auto;
 	background: var(--oc-bg-surface);
@@ -1134,4 +1134,41 @@ button {
 	padding-left: 13px;
 	word-break: break-word;
 	opacity: 0.8;
+}
+
+.mcp-search {
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--oc-border-subtle);
+}
+
+.mcp-search input {
+	width: 100%;
+	background: var(--oc-bg-recessed);
+	border: 1px solid var(--oc-border-subtle);
+	border-radius: 6px;
+	padding: 6px 9px;
+	color: var(--oc-text-primary);
+	font-family: var(--sans);
+	font-size: 12px;
+	outline: none;
+}
+
+.mcp-search input:focus {
+	border-color: var(--oc-border-focus);
+}
+
+.mcp-row.model-row {
+	cursor: pointer;
+}
+
+.mcp-row.model-row:hover {
+	background: var(--oc-bg-hover);
+}
+
+.mcp-row.model-row.active {
+	background: var(--oc-bg-active);
+}
+
+.mcp-row.model-row .mcp-name {
+	flex: 1;
 }
