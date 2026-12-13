@@ -589,9 +589,12 @@ button {
 	align-items: center;
 	justify-content: center;
 	color: var(--oc-text-primary);
-	font-size: 22px;
-	border: 1px solid var(--oc-border-strong);
-	border-radius: 9px;
+}
+
+.emblem svg {
+	width: 30px;
+	height: 37px;
+	display: block;
 }
 
 .wordmark {
@@ -1195,4 +1198,50 @@ button {
 .chip.upload-chip {
 	background: var(--oc-bg-hover);
 	border-color: #52525b;
+  
+/* ---------- loading ---------- */
+
+.spinner {
+	display: inline-block;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	border: 1.5px solid var(--oc-border-strong);
+	border-top-color: var(--oc-text-primary);
+	animation: spin 0.7s linear infinite;
+}
+
+.submit .spinner {
+	width: 13px;
+	height: 13px;
+	border-color: #52525b;
+	border-top-color: var(--oc-text-primary);
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.spinner {
+		animation: none;
+	}
+}
+
+/* Circular loader shown while waiting for the first token. */
+.busy-node::before {
+	content: none;
+}
+
+.busy-row {
+	display: flex;
+	align-items: center;
+}
+
+.busy-row .spinner {
+	width: 14px;
+	height: 14px;
+	border-width: 2px;
 }
