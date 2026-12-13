@@ -1,181 +1,200 @@
 # Product Requirements Document (PRD): OpenCode for VS Code
 
-- **Document Version:** 1.0 (Lite MVP)
-- **Status:** Approved for Implementation
-- **Product Name:** OpenCode for VS Code (`opencode-vscode`)
-- **Target Platform:** Visual Studio Code (`^1.85.0`) — Linux, macOS, Windows
+- **Document Version:** 2.0 (as-built)
+- **Status:** Implemented — v1.0.0
+- **Product Name:** OpenCode for VS Code (`opencode-for-vscode`)
+- **Target Platform:** Visual Studio Code (`^1.106.0`) — Linux, macOS, Windows
 
 ---
 
 ## 1. Executive Summary
 
-**OpenCode for VS Code** is a native VS Code extension that brings an interactive, Claude Code-style AI coding assistant directly into the editor's **Secondary Sidebar (Right Auxiliary Bar)**, powered by the local OpenCode headless server (`opencode serve`) and `@opencode-ai/sdk`.
+**OpenCode for VS Code** is a native VS Code extension that puts an interactive OpenCode chat into the editor's **Secondary Sidebar**, backed by the user's own local `opencode serve` instance.
 
-Currently, developers using OpenCode rely on a terminal TUI workflow, which creates friction when referencing specific code selections, inspecting multi-step tool executions, approving permissions, or switching models and agent modes mid-task. By embedding a structured chat interface in VS Code's right sidebar—with 1-click pop-out to an Editor Tab—developers gain seamless editor context (`@file`, line selections, active file tracking) while preserving full compatibility with their existing `opencode.json` configurations and CLI sessions.
+It speaks the OpenCode **v2 HTTP API** directly (REST + Server-Sent Events), authenticated with the server's per-process Basic-auth password. No SDK, no separate provider/key store: models, agents, skills, and MCP servers all come from the server, which in turn reads the user's existing `opencode.json`.
+
+The webview is a monochrome, timeline-first UI in plain TypeScript — no framework, no CSS build step.
 
 ---
 
 ## 2. Problem Statement
 
-1. **Context-Switching Friction Between Editor and Terminal:** Running `opencode` in an integrated or external terminal forces developers to manually type file paths, copy-paste line ranges, and lose visual alignment with their active code.
-2. **Low Scannability of Tool Executions & Permissions:** Terminal streams mix reasoning, tool outputs (`Read`, `Bash`, `Edit`), and permission prompts into a single scrolling text buffer, making it harder to review individual steps or toggle auto-approval quickly.
-3. **Configuration Duplication in Other IDE Extensions:** Many AI extensions require separate API key stores and provider settings, forcing users who already configured `opencode.json` (including custom local proxies or multi-provider setups) to maintain duplicate configurations.
+1. **Context-Switching Friction:** The terminal TUI forces manual path typing and copy-pasting of line ranges; the active editor file is invisible to the agent unless retyped.
+2. **Low Scannability:** Terminal output mixes reasoning, tool payloads, and permission prompts into one scroll buffer.
+3. **Configuration Duplication:** Other AI extensions keep their own key store, so users with `opencode.json` providers maintain two configs.
 
 ---
 
 ## 3. Goals & Objectives
 
-* **Zero-Setup Server Lifecycle:** Automatically detect an active workspace `opencode serve` instance or spawn a managed background server (`opencode serve --port 0`) with zero manual port configuration.
-* **Native IDE Workspace Awareness:** Automatically track the active editor file and support instant `@file` autocomplete and `Ctrl/Cmd+L` line-range attachment (`@file#L10-25`).
-* **Transparent, Interactive Agent Execution:** Render streaming tokens, collapsible tool call cards, and inline permission controls (`Allow`, `Allow Always`, `Reject`, plus `Shift+Tab` `Ask` / `Auto-Accept` toggle) in a clean monochrome timeline.
-* **Single Source of Truth via `opencode.json`:** Inherit all global and project-level providers, models, credentials, and primary agents (`build` / `plan`) directly from OpenCode's native configuration.
+- **Zero-Setup Server Lifecycle** — attach to a configured server, or spawn `opencode serve --port 0` and clean up on exit.
+- **Native IDE Context** — active-file pill, `@` file autocomplete, `Ctrl/Cmd+L` line-range attach.
+- **Transparent Execution** — progressive streaming of reasoning, prose, and tool calls; inline permission decisions; `Ask` / `⚡ Auto` toggle.
+- **Single Source of Truth** — all models, agents, skills, and MCP servers are read live from the server.
 
 ---
 
 ## 4. User Personas
 
-1. **Terminal-First Full-Stack Developer (Primary):** Uses OpenCode CLI daily with custom providers/models in `opencode.json`, wants faster file/selection context injection and structured tool inspection without leaving VS Code.
-2. **Codebase Explorer & Architect:** Switches frequently between `plan` (read-only analysis) and `build` (execution) modes to audit unfamiliar repositories and validate architecture before applying edits.
+1. **Terminal-First Full-Stack Developer (Primary):** Runs OpenCode daily with custom providers; wants faster context injection and structured tool inspection inside VS Code.
+2. **Codebase Explorer & Architect:** Switches between `plan` (read-only) and `build` (execute) agents to audit unfamiliar repositories.
 
 ---
 
-## 5. User Stories & Functional Requirements
+## 5. Functional Requirements (as built)
 
-### FR-1: Managed Local Server Lifecycle (`opencode serve`)
-> **As a** developer opening a project in VS Code,  
-> **I want** the extension to automatically connect to or start an OpenCode server for my workspace,  
-> **So that** I can start chatting immediately without running terminal commands first.
-
+### FR-1: Server Lifecycle & Auth
 **Acceptance Criteria:**
-- Checks `opencode.serverUrl` setting or `OPENCODE_SERVER_URL` environment variable first.
-- Probes running `opencode serve` processes on localhost matching the current workspace directory; attaches if healthy.
-- If no server is running, spawns `opencode serve --hostname 127.0.0.1 --port 0` in the workspace root, parses the assigned port from stdout, and terminates the child process cleanly when VS Code closes.
-- Displays an actionable error banner with a **Set `opencode.binaryPath`** button if the `opencode` binary is missing (`ENOENT`).
+- If `opencode.serverUrl` setting or `OPENCODE_SERVER_URL` env var is set, attach to it; password from `OPENCODE_PASSWORD` or `opencode.password`.
+- Otherwise spawn `opencode serve --hostname 127.0.0.1 --port 0` in the workspace root with `opencode.binaryPath` (default: `opencode` from `PATH`).
+- Parse **both** the port (`server listening on http://127.0.0.1:<port>`) and the password (`server password <pw>`) from the child's stdout; 20 s timeout.
+- Authenticate every request with `Authorization: Basic base64("opencode:<password>")`.
+- Terminate the child process on extension deactivate.
+- `ENOENT` shows an error card with a **Set `opencode.binaryPath`** action; other failures offer **Retry**.
 
-### FR-2: Secondary Sidebar Placement & Editor Tab Pop-Out
-> **As a** developer coding in VS Code,  
-> **I want** OpenCode docked in the right Secondary Sidebar with an option to pop out into an Editor Tab,  
-> **So that** my left File Explorer remains visible while coding, and I can expand the chat when needed.
-
+### FR-2: Secondary Sidebar & Editor-Tab Pop-Out
 **Acceptance Criteria:**
-- Registers view container `opencode-sidebar` inside `auxiliarybar` (right panel) with shortcut `Ctrl+Shift+O` (`Cmd+Shift+O` on macOS).
-- Provides a header action button (`Open Chat in Editor Tab`) that opens a synchronized WebviewPanel in `ViewColumn.Beside`.
+- Contributes view container `opencode-sidebar` via `viewsContainers.secondarySidebar` with a webview view `opencode.chat`.
+- `Ctrl+Shift+O` (`Cmd+Shift+O`) focuses the sidebar and the composer.
+- Header action **Open Chat in Editor Tab** opens a synchronized `WebviewPanel` in `ViewColumn.Beside`; both surfaces share one controller and state.
+- The in-webview top bar was removed; the sub-header carries the actions (pop-out, config, history, new session).
 
-### FR-3: Smart `@` File & Selection Context
-> **As a** developer asking questions about my code,  
-> **I want** my active file automatically attached and the ability to mention files with `@` or attach selected lines via shortcut,  
-> **So that** OpenCode always has exact code context without manual copy-pasting.
-
+### FR-3: Context — `@` Files, Active File, Selection
 **Acceptance Criteria:**
-- Displays the currently focused editor file as a dismissible context pill (`filename ×`) in the composer; clicking `×` excludes it from the next prompt.
-- Typing `@` in the chat input opens a keyboard-navigable (`↑`, `↓`, `Enter`, `Esc`) fuzzy search dropdown of workspace files.
-- Pressing `Ctrl+L` (`Cmd+L` on macOS) or selecting **OpenCode: Add Selection to Chat** from the editor context menu attaches the highlighted snippet with exact line numbers (`@path/file.ts#L10-25`).
+- Active editor file shown as a dismissible chip above the composer; `×` excludes it from the next prompt.
+- `@` opens a keyboard-navigable picker (`↑` `↓` `Enter` `Tab` `Esc`).
+  - Empty query lists the workspace root via `GET /api/fs/list`.
+  - Typing queries `GET /api/fs/find?query=…&type=file`.
+- `Ctrl+L` (`Cmd+L`) or the editor context-menu command attaches the selection as `file://<abs>?start=N&end=M`, labelled `name#LN-M`.
+- Picker stays open while you keep typing after `@`/`/`; deleting the token closes it without losing focus or caret.
+- Arrow keys scroll the picker itself, never the timeline.
 
-### FR-4: Real-Time Streaming & Collapsible Tool Cards
-> **As a** developer watching OpenCode execute a task,  
-> **I want** responses to stream live with collapsible cards for each tool call (`Read`, `Edit`, `Bash`, `Grep`),  
-> **So that** I can follow the agent's progress without visual clutter.
-
+### FR-4: Progressive Streaming Timeline
 **Acceptance Criteria:**
-- Subscribes to OpenCode's `/event` Server-Sent Events (SSE) stream for `message.updated`, `message.part.updated`, `message.part.delta`, and `session.status`.
-- Renders collapsible `Thinking` blocks and compact tool call rows showing tool name, target path/command, execution status indicator, and expandable `IN` / `OUT` payloads.
-- Includes a **Stop** button while `session.status` is busy to invoke `/session/:id/abort`.
+- Subscribe to `GET /api/event` (SSE, Basic auth) with automatic reconnect.
+- Handle `session.step.*`, `session.reasoning.*`, `session.text.*`, `session.tool.*`, `session.status`, `session.execution.*`, `session.idle`, `permission.*`, `session.created|renamed|deleted`, `mcp.status.changed`.
+- Render in stages: `Thinking` (auto-opens, streams, truncatable) → streamed prose with fenced code blocks and Copy → tool rows (`IN`/`OUT`, running/completed/error dots).
+- Deltas are appended to **state**, not just the DOM, so a full re-render mid-stream keeps the text and a later delta continues it without duplication.
+- `session.idle` / `execution.*` set `busy: false` only; they no longer replace the timeline from the server.
+- Stop button while busy → `POST /api/session/:id/interrupt`.
 
-### FR-5: Interactive Tool Permission Controls & `Auto-Accept` Mode
-> **As a** developer controlling what changes OpenCode can make,  
-> **I want** inline approval buttons on permission prompts and a quick toggle for `Auto-Accept` mode,  
-> **So that** I can either review sensitive commands individually or let the agent work uninterrupted.
-
+### FR-5: Permissions & `Ask` / `⚡ Auto`
 **Acceptance Criteria:**
-- Renders an inline Permission Card on `permission.asked` events with **Allow** (`once`), **Allow Always** (`always`), and **Reject** (`reject`) actions.
-- Provides a footer toggle pill (`Ask` vs `Auto`) accessible via click or **`Shift+Tab`** inside the composer that automatically approves incoming permission requests during the active session.
+- `permission.asked` renders an inline card with **Allow** (`once`), **Allow Always** (`always`), **Reject** (`reject`) → `POST /api/session/:id/permission/:rid/reply`.
+- `Shift+Tab` or the footer pill toggles `Ask` ⇄ `⚡ Auto`; in Auto, incoming requests are auto-approved (`once`).
+- `permission.replied` removes the card.
 
-### FR-6: Session, Agent (`build`/`plan`), and Model Switchers
-> **As a** developer managing multiple tasks,  
-> **I want** to switch sessions, toggle between `build` and `plan` agents, and select any model configured in `opencode.json`,  
-> **So that** I never have to edit config files or use CLI flags mid-conversation.
-
+### FR-6: Sessions, Agents, Models
 **Acceptance Criteria:**
-- Header provides a session switcher dropdown (listing existing workspace sessions from `/session`) and a **New Session (`+`)** button.
-- Footer provides an **Agent** selector (`build`, `plan`, and any non-hidden primary agents from `/agent`) and a **Model** selector populated from `/config/providers` and `/config`.
-- Header includes a quick-open gear icon to open local `./opencode.json` or global `~/.config/opencode/opencode.json` (scaffolding a valid template if none exists).
+- Session list from `GET /api/session?directory=<workspace>&parentID=null`, scoped to the workspace directory.
+- **New Session** creates with the server's default model (`GET /api/model/default`) and first primary agent.
+- **Auto-title:** the first prompt renames an `Untitled` session to the first line of that prompt (max 60 chars) via `PATCH /api/session/:id`; later prompts never rename, and manual titles are never overwritten.
+- Agent picker: non-hidden primary agents from `GET /api/agent`; switching → `POST /api/session/:id/agent`.
+- Model picker: enabled `chat` models from `GET /api/model`; switching → `POST /api/session/:id/model` with `{id, providerID, variant}`.
+- Gear opens `./opencode.json` or `~/.config/opencode/opencode.json`, scaffolding a minimal file if neither exists.
+
+### FR-7: Skills (`/`) and MCP Status (`/mcp`)
+**Acceptance Criteria:**
+- Typing `/` opens a skill picker fed from `GET /api/skill` (global and project scopes, merged by the server). Filtering is local and instant.
+- A picked skill becomes a dismissible `/skill` chip; prompts send `skills: [{ id }]` alongside `text` and `files`.
+- `/mcp` is pinned first in the picker and also triggers on a literal `/mcp` submission.
+- `/mcp` opens a **centered modal** over the panel (backdrop, `✕`, `Esc`, click-outside to close), not a timeline card and not a composer popover.
+- Modal lists every MCP server from `GET /api/mcp` with status: `connected`, `pending`, `disabled`, `failed` (broken, shows error text), `needs_auth` (shows hint). Header tally: `N up · N broken · N auth`. Refresh button re-queries; `mcp.status.changed` auto-refreshes.
 
 ---
 
 ## 6. Success Metrics
 
-| Framework | Metric | Target (v1 Lite MVP) |
+| Framework | Metric | Target |
 | :--- | :--- | :--- |
-| **North Star** | Weekly Active Prompts Sent via Extension | >= 80% of OpenCode prompts initiated inside VS Code vs external terminal |
-| **Activation** | Time to First Prompt (Cold Start) | < 3 seconds from opening sidebar to connected server state |
-| **Task Success** | Context Attachment Rate | >= 60% of prompts include an auto-active file, `@mention`, or `#L` selection |
-| **Reliability** | SSE Stream & Permission Round-Trip Latency | < 150ms UI update from server SSE event emission |
+| **Activation** | Time to first prompt (cold start) | < 3 s from sidebar open to connected |
+| **Task Success** | Prompts carrying context (active file, `@`, `#L`) | ≥ 60 % |
+| **Reliability** | SSE event → UI paint | < 150 ms |
+| **Reliability** | Mid-stream re-render loses no text | 0 loss |
 
 ---
 
 ## 7. Scope
 
-### In-Scope (v1 — Lite MVP)
-- Managed background `opencode serve --port 0` discovery & spawn + `opencode.binaryPath` setting.
-- Right Secondary Sidebar Webview + Pop-out Editor Tab.
-- Real-time SSE streaming chat, collapsible `Thinking` & `Tool` cards, syntax-highlighted fenced code blocks with 1-click Copy.
-- Active file auto-pill, `@` workspace file autocomplete, and `Ctrl/Cmd+L` line-range selection attachment.
-- Inline permission cards (`Allow`, `Allow Always`, `Reject`) + `Shift+Tab` `Ask` / `Auto-Accept` toggle.
-- Session switcher/history, Agent mode switcher (`build` / `plan`), Model switcher (inherited from `opencode.json`).
+### In Scope (v1.0.0 — shipped)
+- Managed `opencode serve --port 0` spawn, password capture, clean teardown; attach mode.
+- Secondary Sidebar webview + synchronized editor-tab pop-out.
+- Progressive SSE timeline: Thinking, streamed prose, fenced code + Copy, tool rows with IN/OUT.
+- Active-file chip, `@` file picker (root listing + fuzzy find), `Ctrl/Cmd+L` selection attach.
+- Permission cards (`once`/`always`/`reject`) + `Shift+Tab` Ask/Auto.
+- Session switcher, new session, auto-title from first prompt.
+- Agent switcher (primary agents), model switcher (enabled chat models, with variants).
+- `/` skills picker with skill chips sent to the prompt.
+- `/mcp` centered status modal (connected / broken / needs auth) with refresh.
+- Narrow-sidebar resilience: chips truncate via inner label, toolbar stays one row, `min-w-0` everywhere.
 
-### Out-of-Scope (Deferred to v2)
-- Side-by-side VS Code Native Diff Editor review (`Accept` / `Reject` hunks) and `/undo` checkpoint revert.
-- Multi-agent parallel tabs running simultaneous sessions.
-- Image/screenshot pasting and voice-to-text input.
-- Custom API key storage UI in VS Code `SecretStorage` (handled natively via `opencode.json`).
+### Out of Scope (deferred)
+- Native VS Code diff review (`Accept`/`Reject` hunks) and checkpoint revert.
+- Parallel multi-session tabs.
+- Image paste and voice input.
+- In-extension API key management (lives in `opencode.json`).
+- MCP server enable/disable or auth from the modal (read-only status).
 
 ---
 
-## 8. Technical Considerations
+## 8. Technical Considerations (as built)
 
-* **Extension Host Stack:** TypeScript (`ES2022`, CommonJS), VS Code Extension API `^1.85.0`, `@opencode-ai/sdk`, bundled via `esbuild`.
-* **Webview UI Stack:** React 18, TypeScript, Tailwind CSS (monochrome OpenCode palette with `--vscode-*` font/layout integration), bundled as IIFE via `esbuild`.
-* **Communication Architecture:**
-  - *Extension Host ↔ OpenCode Server:* HTTP REST (`POST /session`, `POST /session/:id/prompt_async`, `POST /session/:id/abort`, `POST /permission/:id/reply`) + `GET /event` SSE stream with automatic exponential/fixed reconnect.
-  - *Extension Host ↔ Webview:* Strongly-typed `postMessage` bridge (`src/protocol.ts`) with strict Content Security Policy (`default-src 'none'; script-src 'nonce-...'`).
-* **Workspace Scoping:** All HTTP and SSE requests pass the `x-opencode-directory` header bound to `vscode.workspace.workspaceFolders[0].uri.fsPath`.
+- **Extension host:** TypeScript ES2022, CommonJS, `@types/vscode ^1.150`, bundled by **webpack** + `ts-loader` to `dist/extension.js`. No runtime dependencies.
+- **Webview:** plain JavaScript + CSS in `media/`, no framework, no bundler, no Tailwind. CSP: `default-src 'none'; style-src <cspSource>; script-src 'nonce-…'; font-src <cspSource>`.
+- **Auth:** `Authorization: Basic base64("opencode:" + password)` on every REST and SSE request.
+- **Workspace scoping:** every request carries `?location[directory]=<workspaceRoot>`; session lists additionally pass `&directory=<workspaceRoot>`.
+- **Endpoints used:**
+  - `GET /api/info` (health), `GET /api/event` (SSE)
+  - `GET|POST /api/session`, `PATCH /api/session/:id`
+  - `GET /api/session/:id`, `GET /api/session/:id/message?order=asc&limit=200`
+  - `POST /api/session/:id/prompt|interrupt|agent|model`
+  - `POST /api/session/:id/permission/:rid/reply`
+  - `GET /api/agent`, `GET /api/model`, `GET /api/model/default`, `GET /api/skill`, `GET /api/mcp`
+  - `GET /api/fs/list`, `GET /api/fs/find`, `GET /api/permission/request`
+- **Message model:** user messages carry `files[]`; assistant messages carry ordered `content[]` of `text` | `reasoning` | `tool`. SSE deltas carry a per-kind `ordinal`, so item keys are `text:N` / `reasoning:N`.
+- **Shared controller:** one `ChatController` serves both the sidebar view and the editor panel through a `postMessage` protocol in `src/protocol.ts`.
 
 ---
 
 ## 9. Design & UX Requirements
 
-Full visual tokens, component anatomy, monochrome black-and-white palette, and layout specifications are defined in **`DESIGN.md`**, adapting a high-density vertical execution timeline and floating bottom composer tailored for narrow VS Code sidebars (`280px`–`480px`).
+Defined in **`DESIGN.md`**: pure monochrome palette, hairline borders, vertical execution timeline, floating bottom composer sized for `280–440px` sidebars. Implemented deviations: no top bar (actions moved to the sub-header), MCP shown as a centered modal, chips truncate through an inner `.chip-label` span.
 
 ---
 
-## 10. Timeline & Milestones
+## 10. Milestones (completed)
 
-| Phase | Milestone | Deliverables |
+| Phase | Deliverable | State |
 | :--- | :--- | :--- |
-| **Phase 1** | Foundation & Server Lifecycle | Extension manifest (`auxiliarybar`), `OpenCodeServerManager` (`probe` + `spawn --port 0`), `protocol.ts` |
-| **Phase 2** | SDK & SSE Streaming Engine | `OpenCodeClientAdapter` REST + `/event` SSE normalizer, session/model/agent hydration |
-| **Phase 3** | Monochrome Webview UI | React + Tailwind timeline stream, collapsible tool cards, permission cards, floating composer, `@` menu |
-| **Phase 4** | QA & VSIX Packaging | End-to-end testing on Linux/macOS/Windows, `vsce package` release build |
+| 1 | Manifest (`secondarySidebar`), server spawn/auth, `protocol.ts` | done |
+| 2 | REST + SSE client, normalizer, hydration | done |
+| 3 | Webview timeline, tool cards, permissions, composer, pickers | done |
+| 4 | Skills `/`, MCP `/mcp` modal, auto-title, streaming state | done |
+| 5 | Packaging (`vsce package`, 3 VSIX variants) | done |
 
 ---
 
-## 11. Risks & Mitigation
+## 11. Risks & Mitigation (as observed)
 
-| Risk | Impact | Mitigation |
+| Risk | Impact | Mitigation in place |
 | :--- | :--- | :--- |
-| `opencode` CLI not in GUI `$PATH` (especially on Linux/macOS desktop launches) | Server fails to auto-spawn (`ENOENT`) | Provide `opencode.binaryPath` setting and an inline error banner with a 1-click button to configure the path |
-| OpenCode server API schema variations across CLI versions | Endpoints like `/prompt_async` or `/permissions` return 404 | Implement graceful endpoint fallback (`/prompt_async` → `/message`, `/session/:id/permissions/:id` → `/permission/:id/reply`) |
-| Horizontal layout overflow in narrow sidebars (`< 320px`) | Long file paths or code tokens break card widths | Enforce `min-w-0`, `truncate`, `break-words`, and `overflow-x-auto` on all flex/grid containers and `<pre>` blocks |
+| `opencode` not in GUI `$PATH` | Spawn fails (`ENOENT`) | `opencode.binaryPath` setting + error card action |
+| Server requires a password | 401 on every call | Password captured from stdout; `OPENCODE_PASSWORD` for attach mode |
+| Freshly spawned server returns empty agent/model lists | Empty pickers | Hydration retries up to 20× at 500 ms |
+| Slow provider → reasoning/text interleave | Keys collide | Per-kind ordinals (`text:N`, `reasoning:N`) |
+| Narrow sidebar (< 320 px) | Chips push the send button out | Inner truncating label, `flex-shrink` on chips, `min-w-0` |
 
 ---
 
 ## 12. Dependencies & Assumptions
 
-* User has the `opencode` CLI installed locally and at least one provider/model configured in `~/.config/opencode/opencode.json` or `./opencode.json`.
-* VS Code version is `1.85.0` or newer (supporting `auxiliarybar` view containers and modern Webview CSP).
+- `opencode` CLI v2 (`opencode serve`, `/api/*` surface) on `PATH`, with ≥ 1 provider configured.
+- VS Code `1.106.0`+ (`secondarySidebar` view containers).
+- The server merges global (`~/.config/opencode/skills`, `~/.claude/skills`) and project skill scopes; the extension lists whatever the server reports.
 
 ---
 
 ## 13. Open Questions
 
-* Should v2 prioritize **Native VS Code Diff Review & Checkpoint Revert** or **Multi-Agent Parallel Tabs** first based on user feedback from v1?
+- Should the MCP modal gain enable/disable and auth actions (currently read-only)?
+- Should session titles be generated by the server's `title` agent instead of the first prompt line?
