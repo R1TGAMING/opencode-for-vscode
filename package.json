@@ -2,7 +2,7 @@
   "name": "opencode-for-vscode-gui",
   "displayName": "OpenCode for VSCode GUI",
   "description": "OpenCode v2 chat interface for VSCode, powered by your local opencode server.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "ipiilolz",
   "engines": {
     "vscode": "^1.106.0"
@@ -21,7 +21,6 @@
     "coding"
   ],
   "main": "./dist/extension.js",
-  "icon": "logo.ico",
   "contributes": {
     "viewsContainers": {
       "secondarySidebar": [

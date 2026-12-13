@@ -98,6 +98,11 @@
 			for (const perm of state.permissions) {
 				scroll.appendChild(renderPermission(perm));
 			}
+			// Between sending a prompt and the first streamed token there is nothing to
+			// render, so show the work happening where the reply will appear.
+			if (state.busy && !state.messages.some((m) => m.role === 'assistant')) {
+				scroll.appendChild(renderBusy());
+			}
 		}
 		app.appendChild(scroll);
 		app.appendChild(renderComposer());
@@ -163,7 +168,11 @@
 
 	function renderEmpty() {
 		return h(`<div class="empty">
-			<div class="emblem">&#x25A0;</div>
+			<div class="emblem"><svg viewBox="0 0 240 300" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+				<g clip-path="url(#ocClip)"><mask id="ocMask" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="300"><path d="M240 0H0V300H240V0Z" fill="white"/></mask>
+				<g mask="url(#ocMask)"><path d="M180 240H60V120H180V240Z" fill="#4B4B4B"/><path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill="#EEEEEE"/></g></g>
+				<defs><clipPath id="ocClip"><rect width="240" height="300" fill="white"/></clipPath></defs>
+			</svg></div>
 			<div class="wordmark">OpenCode</div>
 			<div class="tagline">Ready to code?<br/>Let's write something worth deploying.</div>
 			${state.mode === 'auto'
@@ -178,6 +187,12 @@
 	function chipHtml(c) {
 		const label = c.start ? `${c.name}#L${c.start}-${c.end ?? c.start}` : c.name;
 		return `<span class="chip"><span class="chip-label">&lt;/&gt; ${esc(label)}</span></span>`;
+	}
+
+	function renderBusy() {
+		return h(`<div class="node assistant busy-node">
+			<div class="busy-row"><span class="spinner"></span></div>
+		</div>`);
 	}
 
 	function renderUser(msg) {
@@ -280,7 +295,7 @@
 				<div class="tb-right">
 					<button class="pill model" id="modelBtn" data-popover-anchor title="${esc(model ? model.providerID : '')}">${esc(modelName)}</button>
 					<button class="pill mode ${state.mode === 'auto' ? 'auto' : ''}" id="modeBtn">${state.mode === 'auto' ? '&#x26A1; Auto' : 'Ask'}</button>
-					<button class="submit ${state.busy ? 'stop' : ''}" id="submitBtn">${state.busy ? '&#x25A0;' : '&#x2191;'}</button>
+					<button class="submit ${state.busy ? 'stop' : ''}" id="submitBtn" title="${state.busy ? 'Stop' : 'Send'}">${state.busy ? '<span class="spinner" aria-label="Working"></span>' : '&#x2191;'}</button>
 				</div>
 			</div>
 		</div>`);
