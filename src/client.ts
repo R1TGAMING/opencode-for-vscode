@@ -70,10 +70,10 @@ export class OpenCodeClient {
 	sessionMessages(id: string) {
 		return this.get<{ data: any[] }>(`/api/session/${id}/message?order=asc&limit=200`);
 	}
-	prompt(id: string, text: string, files: FileAttachment[], skills: string[] = []) {
+	prompt(id: string, text: string, files: FileAttachment[], skills: string[] = [], uploads: FileAttachment[] = []) {
 		return this.post(`/api/session/${id}/prompt`, {
 			text,
-			files: files.map((f) => ({ uri: f.uri, name: f.name })),
+			files: [...files, ...uploads].map((f) => ({ uri: f.uri, name: f.name })),
 			skills: skills.map((id) => ({ id })),
 			resume: true,
 		});

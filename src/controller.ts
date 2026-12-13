@@ -51,6 +51,8 @@ export class ChatController {
 	};
 	private initialized = false;
 	private sessionFiles = new Map<string, string[]>();
+	/** Uploaded attachments for the next prompt: id -> file URI on disk. */
+	private uploads = new Map<string, { name: string; size: number; uri: string }>();
 
 	constructor(private readonly output: vscode.OutputChannel) {}
 
@@ -449,7 +451,10 @@ export class ChatController {
 				await this.start();
 				break;
 			case 'prompt':
-				await this.sendPrompt(msg.text, msg.chips, msg.skills || []);
+				await this.sendPrompt(msg.text, msg.chips, msg.skills || [], msg.uploads || []);
+				break;
+			case 'pickUpload':
+				await this.pickUpload();
 				break;
 			case 'abort':
 				if (this.client && this.state.session) {
@@ -523,7 +528,7 @@ export class ChatController {
 		}
 	}
 
-	private async sendPrompt(text: string, chips: ContextChip[], skills: string[] = []): Promise<void> {
+	private async sendPrompt(text: string, chips: ContextChip[], skills: string[] = [], uploadIds: string[] = []): Promise<void> {
 		if (!this.client || !this.state.session || !text.trim()) {
 			return;
 		}
@@ -550,7 +555,14 @@ export class ChatController {
 				const query = c.start ? `?start=${c.start}&end=${c.end ?? c.start}` : '';
 				return { uri: `file://${abs}${query}`, name: c.name };
 			});
-			await this.client.prompt(id, text, files, skills);
+			const uploadFiles = uploadIds
+				.map((u) => this.uploads.get(u))
+				.filter((u): u is { name: string; size: number; uri: string } => !!u)
+				.map((u) => ({ uri: u.uri, name: u.name }));
+			await this.client.prompt(id, text, files, skills, uploadFiles);
+			for (const u of uploadIds) {
+				this.uploads.delete(u);
+			}
 		} catch (err: any) {
 			this.patch({ busy: false, error: { message: err.message || String(err) } });
 		}
@@ -570,6 +582,42 @@ export class ChatController {
 		} catch {
 			this.push({ type: 'files', queryId, items: [] });
 		}
+	}
+
+	/** Copy picked files into the extension's storage and hand the webview a ref. */
+	private async pickUpload(): Promise<void> {
+		const picked = await vscode.window.showOpenDialog({
+			canSelectMany: true,
+			openLabel: 'Attach',
+			filters: {
+				Images: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'],
+				Documents: ['pdf', 'md', 'txt', 'json', 'csv', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'log', 'yaml', 'yml'],
+				All: ['*'],
+			},
+		});
+		if (!picked?.length) {
+			return;
+		}
+		const dir = this.uploadDir();
+		await vscode.workspace.fs.createDirectory(dir);
+		for (const file of picked) {
+			const id = `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+			const name = path.basename(file.fsPath);
+			const target = vscode.Uri.joinPath(dir, `${id}_${name}`);
+			try {
+				const data = await vscode.workspace.fs.readFile(file);
+				await vscode.workspace.fs.writeFile(target, data);
+				this.uploads.set(id, { name, size: data.byteLength, uri: target.toString() });
+				this.push({ type: 'upload', upload: { id, name, size: data.byteLength } });
+			} catch (err: any) {
+				this.patch({ error: { message: `Could not attach ${name}: ${err.message || err}` } });
+			}
+		}
+	}
+
+	private uploadDir(): vscode.Uri {
+		const base = (vscode.workspace as any).workspaceFolders?.[0]?.uri ?? vscode.Uri.file(process.env.HOME || process.cwd());
+		return vscode.Uri.joinPath(base, '.opencode-uploads');
 	}
 
 	private async findFiles(queryId: number, query: string): Promise<void> {
