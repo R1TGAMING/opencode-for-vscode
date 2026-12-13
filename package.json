@@ -1,17 +1,27 @@
 {
-  "name": "opencode-for-vscode",
-  "displayName": "OpenCode for VSCode",
+  "name": "opencode-for-vscode-gui",
+  "displayName": "OpenCode for VSCode GUI",
   "description": "OpenCode chat interface for VSCode, powered by your local opencode server.",
   "version": "1.0.0",
   "publisher": "ipiilolz",
   "engines": {
     "vscode": "^1.106.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/R1TGAMING/opencode-for-vscode.git"
+  },
   "categories": [
     "Other",
     "Chat"
   ],
+  "keywords": [
+    "ai",
+    "assistant",
+    "coding"
+  ],
   "main": "./dist/extension.js",
+  "icon": "logo.ico",
   "contributes": {
     "viewsContainers": {
       "secondarySidebar": [
@@ -109,17 +119,17 @@
     "test:unit": "tsc --ignoreConfig src/normalize.ts src/normalize.test.ts --outDir /tmp/oc-unit --module node16 --moduleResolution node16 --target es2022 --strict --skipLibCheck --types node && node --test /tmp/oc-unit/normalize.test.js"
   },
   "devDependencies": {
-    "@types/vscode": "^1.150.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "24.x",
-    "typescript-eslint": "^8.61.1",
-    "eslint": "^10.5.0",
-    "typescript": "^6.0.3",
-    "ts-loader": "^9.6.2",
-    "webpack": "^5.107.2",
-    "webpack-cli": "^7.0.3",
+    "@types/vscode": "^1.106.0",
     "@vscode/test-cli": "^0.0.15",
-    "@vscode/test-electron": "^3.0.0"
+    "@vscode/test-electron": "^3.0.0",
+    "eslint": "^10.5.0",
+    "ts-loader": "^9.6.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.61.1",
+    "webpack": "^5.107.2",
+    "webpack-cli": "^7.0.3"
   },
   "overrides": {
     "diff": "^8.0.4",
