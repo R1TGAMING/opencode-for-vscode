@@ -1,9 +1,9 @@
 {
   "name": "opencode-for-vscode",
-  "displayName": "OpenCode",
-  "description": "OpenCode chat interface for VS Code, powered by your local opencode server.",
-  "version": "0.1.0",
-  "publisher": "opencode",
+  "displayName": "OpenCode for VSCode",
+  "description": "OpenCode chat interface for VSCode, powered by your local opencode server.",
+  "version": "1.0.0",
+  "publisher": "ipiilolz",
   "engines": {
     "vscode": "^1.106.0"
   },
