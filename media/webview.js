@@ -26,7 +26,8 @@
 	let chips = [];
 	let inputText = '';
 	let mention = { open: false, kind: 'file', query: '', items: [], index: 0, queryId: 0, start: 0 };
-	let mcpOpen = false;
+	let panelKind = null; // 'mcp' | 'model'
+	let modelQuery = '';
 	/** @type {string[]} */
 	let skills = [];
 	let dragging = false;
@@ -100,18 +101,24 @@
 		}
 		app.appendChild(scroll);
 		app.appendChild(renderComposer());
+		app.appendChild(h(`<div class="mcp-backdrop" id="mcpBackdrop" hidden></div>`));
+		app.appendChild(h(`<div class="mcp-pop" id="mcpPop" hidden></div>`));
 		requestAnimationFrame(() => {
 			const backdrop = document.getElementById('mcpBackdrop');
 			if (backdrop) {
-				backdrop.onclick = () => closeMcp();
+				backdrop.onclick = () => closePanel();
 			}
 		});
-		if (mcpOpen) {
+		if (panelKind) {
 			const pop = document.getElementById('mcpPop');
+			const backdrop = document.getElementById('mcpBackdrop');
+			if (backdrop) {
+				backdrop.hidden = false;
+			}
 			if (pop) {
 				pop.hidden = false;
 				pop.classList.add('mcp-card');
-				drawMcp(pop);
+				drawPanel(pop);
 			}
 		}
 		requestAnimationFrame(() => {
@@ -263,8 +270,6 @@
 			<div class="active-file">${state.activeFile ? `<span class="chip">&lt;/&gt; ${esc(state.activeFile)}</span><button class="icon" data-msg="dropActive" title="Exclude active file">&#x2715;</button>` : ''}</div>
 			<textarea id="input" rows="2" placeholder="@ files &middot; / skills &middot; shift+tab ask/auto">${esc(inputText)}</textarea>
 			<div class="mention" id="mention" hidden></div>
-			<div class="mcp-backdrop" id="mcpBackdrop" hidden></div>
-			<div class="mcp-pop" id="mcpPop" hidden></div>
 			<div class="toolbar">
 				<div class="tb-left">
 					<button class="icon plus" data-msg="mention" title="Attach file">+</button>
@@ -289,6 +294,9 @@
 		};
 		ta.onkeydown = (e) => onInputKey(e, ta);
 		setTimeout(() => {
+			if (panelKind) {
+				return; // the open panel owns focus
+			}
 			ta.focus();
 			ta.selectionStart = ta.selectionEnd = ta.value.length;
 			ta.style.height = 'auto';
@@ -314,7 +322,7 @@
 		el.querySelector('#submitBtn').onclick = () => (state.busy ? send({ type: 'abort' }) : submit());
 		el.querySelector('#modeBtn').onclick = () => toggleMode();
 		el.querySelector('#agentBtn').onclick = showAgentMenu;
-		el.querySelector('#modelBtn').onclick = showModelMenu;
+		el.querySelector('#modelBtn').onclick = () => openPanel('model');
 		requestAnimationFrame(() => {
 			const m = document.getElementById('mention');
 			if (mention.open && m) {
@@ -360,8 +368,14 @@
 		mention.queryId++;
 		if (mention.kind === 'skill') {
 			const q = mention.query.toLowerCase();
-			// Pinned while the query can still become "mcp"; otherwise only real skills.
-			const pinned = !q || 'mcp'.startsWith(q) ? [{ id: 'mcp', name: 'mcp', description: 'MCP server status', panel: 'mcp' }] : [];
+			// Commands are pinned while the query can still become their name.
+			const pinned = [];
+			if (!q || 'mcp'.startsWith(q)) {
+				pinned.push({ id: 'mcp', name: 'mcp', description: 'MCP server status', panel: 'mcp' });
+			}
+			if (!q || 'model'.startsWith(q)) {
+				pinned.push({ id: 'model', name: 'model', description: 'Switch model', panel: 'model' });
+			}
 			mention.items = pinned.concat(state.skills.filter((s) => s.id.toLowerCase().includes(q)).slice(0, 20));
 			mention.index = 0;
 			const box = document.getElementById('mention');
@@ -414,13 +428,14 @@
 		}
 		const close = host.querySelector('#mcpClose');
 		if (close) {
-			close.onclick = () => closeMcp();
+			close.onclick = () => closePanel();
 		}
 	}
 
-	// /mcp is a popup anchored above the composer, not a timeline card.
-	function flushMcp() {
-		mcpOpen = true;
+	// Panels (/mcp, /model) are centered modals, not timeline cards.
+	function openPanel(kind) {
+		panelKind = kind;
+		modelQuery = '';
 		mention.open = false;
 		const box = document.getElementById('mention');
 		if (box) {
@@ -433,13 +448,18 @@
 		if (pop) {
 			pop.hidden = false;
 			pop.classList.add('mcp-card');
-			drawMcp(pop);
+			drawPanel(pop);
 		}
-		send({ type: 'refreshMcp' });
+		if (kind === 'mcp') {
+			send({ type: 'refreshMcp' });
+		} else {
+			focusModelSearch();
+		}
 	}
 
-	function closeMcp() {
-		mcpOpen = false;
+	function closePanel() {
+		panelKind = null;
+		modelQuery = '';
 		const pop = document.getElementById('mcpPop');
 		if (pop) {
 			pop.hidden = true;
@@ -449,6 +469,69 @@
 		if (backdrop) {
 			backdrop.hidden = true;
 		}
+	}
+
+	function drawPanel(host) {
+		if (panelKind === 'model') {
+			drawModel(host);
+		} else {
+			drawMcp(host);
+		}
+	}
+
+	function focusModelSearch() {
+		const q = document.getElementById('modelSearch');
+		if (q) {
+			q.focus();
+		}
+	}
+
+	function drawModel(host) {
+		if (!host) {
+			return;
+		}
+		const current = state.session?.model;
+		const q = modelQuery.toLowerCase();
+		const rows = state.models.filter(
+			(m) => !q || m.name.toLowerCase().includes(q) || m.modelID.toLowerCase().includes(q) || m.providerID.toLowerCase().includes(q),
+		);
+		host.innerHTML =
+			`<div class="mcp-head"><span>Model</span><span class="mcp-tally">${rows.length} / ${state.models.length}</span><button class="icon" id="modelClose" title="Close">&#x2715;</button></div>` +
+			`<div class="mcp-search"><input id="modelSearch" type="text" placeholder="Search models..." value="${esc(modelQuery)}" /></div>` +
+			(rows.length
+				? rows
+						.slice(0, 60)
+						.map((m) => {
+							const active = current && current.id === m.modelID && current.providerID === m.providerID;
+							const label = m.providerID === 'opencode' ? m.name : `${m.providerID} / ${m.name}`;
+							return `<div class="mcp-row model-row ${active ? 'active' : ''}" data-model="${esc(m.providerID)}|${esc(m.modelID)}"><span class="mcp-name">${esc(label)}</span>${active ? '<span class="mcp-status">active</span>' : ''}</div>`;
+						})
+						.join('')
+				: '<div class="mcp-row muted"><span class="mcp-name">No matching models</span></div>');
+		const input = host.querySelector('#modelSearch');
+		input.oninput = () => {
+			modelQuery = input.value;
+			const at = input.selectionStart;
+			drawModel(host);
+			const next = host.querySelector('#modelSearch');
+			next.focus();
+			next.selectionStart = next.selectionEnd = at;
+		};
+		input.onkeydown = (e) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				closePanel();
+			}
+		};
+		host.querySelectorAll('[data-model]').forEach((row) => {
+			row.onclick = () => {
+				const [providerID, modelID] = row.dataset.model.split('|');
+				const m = state.models.find((x) => x.modelID === modelID && x.providerID === providerID);
+				send({ type: 'switchModel', model: { id: modelID, providerID, variant: m?.variants?.[0]?.id } });
+				closePanel();
+			};
+		});
+		host.querySelector('#modelClose').onclick = () => closePanel();
 	}
 
 	function drawMention(box) {
@@ -487,9 +570,9 @@
 		const ta = document.getElementById('input');
 		const caret = ta.selectionStart;
 		inputText = inputText.slice(0, mention.start) + inputText.slice(caret);
-		if (picked.panel === 'mcp') {
-			// Selecting /mcp only renders the panel; it is not a prompt attachment.
-			flushMcp();
+		if (picked.panel) {
+			// Command rows only open their panel; they are not prompt attachments.
+			openPanel(picked.panel);
 			return;
 		}
 		if (mention.kind === 'skill') {
@@ -528,9 +611,9 @@
 				return;
 			}
 		}
-		if (e.key === 'Escape' && mcpOpen) {
+		if (e.key === 'Escape' && panelKind) {
 			e.preventDefault();
-			closeMcp();
+			closePanel();
 			return;
 		}
 		if (e.key === 'Tab' && e.shiftKey) {
@@ -553,12 +636,13 @@
 		if (!text) {
 			return;
 		}
-		// Sending "/mcp" anywhere in the flow opens the panel instead of prompting.
-		if (/^\/mcp$/i.test(text)) {
+		// Sending a command alone opens its panel instead of prompting.
+		const cmd = text.match(/^\/(mcp|model)$/i);
+		if (cmd) {
 			inputText = '';
 			chips = [];
 			skills = [];
-			flushMcp();
+			openPanel(cmd[1].toLowerCase());
 			return;
 		}
 		const all = chips.slice();
@@ -606,18 +690,6 @@
 
 	function showAgentMenu() {
 		popover(document.getElementById('agentBtn'), 'Agent', state.agents.map((a) => ({ label: a.name, active: a.id === state.session?.agent, onPick: () => send({ type: 'switchAgent', agent: a.id }) })));
-	}
-
-	function showModelMenu() {
-		popover(
-			document.getElementById('modelBtn'),
-			'Model',
-			state.models.map((m) => ({
-				label: m.providerID === 'opencode' ? m.name : `${m.providerID} / ${m.name}`,
-				active: state.session?.model?.modelID === m.modelID && state.session?.model?.providerID === m.providerID,
-				onPick: () => send({ type: 'switchModel', model: { id: m.modelID, providerID: m.providerID, variant: m.variants?.[0]?.id } }),
-			})),
-		);
 	}
 
 	function showHistory() {
