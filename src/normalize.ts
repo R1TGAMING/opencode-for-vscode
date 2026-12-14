@@ -35,6 +35,7 @@ export function toChatMessage(m: any): ChatMessage | undefined {
 			time: m.time?.created ?? Date.now(),
 			text: m.text || '',
 			chips: Array.isArray(m.files) ? m.files.map(fileChip) : [],
+			skills: Array.isArray(m.skills) ? m.skills.map((s: any) => s.id).filter(Boolean) : [],
 		};
 	}
 	if (m.type === 'assistant') {

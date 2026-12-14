@@ -68,6 +68,7 @@ export interface ChatMessage {
 	time: number;
 	text?: string;
 	chips?: ContextChip[];
+	skills?: string[];
 	items?: Item[];
 }
 
@@ -144,6 +145,7 @@ export type WebviewMessage =
 	| { type: 'ready' }
 	| { type: 'prompt'; text: string; chips: ContextChip[]; skills?: string[]; uploads?: string[] }
 	| { type: 'pickUpload' }
+	| { type: 'pasteImage'; dataUrl: string; name?: string }
 	| { type: 'abort' }
 	| { type: 'newSession' }
 	| { type: 'switchSession'; sessionID: string }

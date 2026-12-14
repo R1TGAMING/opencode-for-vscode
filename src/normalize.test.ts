@@ -15,6 +15,18 @@ test('user message keeps chips with line ranges', () => {
 	assert.deepEqual(m?.chips, [{ path: '/w/a.ts', name: 'a.ts', start: 10, end: 25 }]);
 });
 
+test('user message keeps attached skills', () => {
+	const m = toChatMessage({
+		id: 'u2',
+		type: 'user',
+		time: { created: 1 },
+		text: 'go',
+		files: [],
+		skills: [{ id: 'caveman', name: 'caveman' }, { id: 'tdd' }],
+	});
+	assert.deepEqual(m?.skills, ['caveman', 'tdd']);
+});
+
 test('file chip without range', () => {
 	assert.deepEqual(fileChip({ name: 'b.ts', source: { uri: 'file:///w/b.ts' } }), {
 		path: '/w/b.ts',

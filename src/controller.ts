@@ -1,4 +1,5 @@
 // Glue: server + client + webview state. One instance shared by sidebar view and popped-out panel.
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { OpenCodeClient } from './client';
@@ -456,6 +457,9 @@ export class ChatController {
 			case 'pickUpload':
 				await this.pickUpload();
 				break;
+			case 'pasteImage':
+				await this.savePastedImage(msg.dataUrl, msg.name);
+				break;
 			case 'abort':
 				if (this.client && this.state.session) {
 					await this.client.interrupt(this.state.session.id).catch(() => undefined);
@@ -539,6 +543,7 @@ export class ChatController {
 			time: Date.now(),
 			text,
 			chips,
+			skills,
 		};
 		const needsTitle = !this.state.session.title || /^untitled$/i.test(this.state.session.title);
 		this.patch({ messages: [...this.state.messages, userMessage], busy: true });
@@ -561,7 +566,11 @@ export class ChatController {
 				.map((u) => ({ uri: u.uri, name: u.name }));
 			await this.client.prompt(id, text, files, skills, uploadFiles);
 			for (const u of uploadIds) {
+				const ref = this.uploads.get(u);
 				this.uploads.delete(u);
+				if (ref) {
+					void vscode.workspace.fs.delete(vscode.Uri.parse(ref.uri)).then(undefined, () => undefined);
+				}
 			}
 		} catch (err: any) {
 			this.patch({ busy: false, error: { message: err.message || String(err) } });
@@ -616,8 +625,30 @@ export class ChatController {
 	}
 
 	private uploadDir(): vscode.Uri {
-		const base = (vscode.workspace as any).workspaceFolders?.[0]?.uri ?? vscode.Uri.file(process.env.HOME || process.cwd());
-		return vscode.Uri.joinPath(base, '.opencode-uploads');
+		return vscode.Uri.file(path.join(os.tmpdir(), 'opencode-vscode-uploads'));
+	}
+
+	/** Save a clipboard image (data URL) next to other uploads and queue it. */
+	private async savePastedImage(dataUrl: string, name?: string): Promise<void> {
+		const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
+		if (!match) {
+			return;
+		}
+		const mime = match[1];
+		const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+		const id = `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+		const fileName = name || `pasted-${Date.now()}.${ext}`;
+		const dir = this.uploadDir();
+		const target = vscode.Uri.joinPath(dir, `${id}_${fileName}`);
+		try {
+			await vscode.workspace.fs.createDirectory(dir);
+			const data = Buffer.from(match[2], 'base64');
+			await vscode.workspace.fs.writeFile(target, data);
+			this.uploads.set(id, { name: fileName, size: data.byteLength, uri: target.toString() });
+			this.push({ type: 'upload', upload: { id, name: fileName, size: data.byteLength } });
+		} catch (err: any) {
+			this.patch({ error: { message: `Could not paste image: ${err.message || err}` } });
+		}
 	}
 
 	private async findFiles(queryId: number, query: string): Promise<void> {

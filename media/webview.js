@@ -101,8 +101,10 @@
 				scroll.appendChild(renderPermission(perm));
 			}
 			// Between sending a prompt and the first streamed token there is nothing to
-			// render, so show the work happening where the reply will appear.
-			if (state.busy && !state.messages.some((m) => m.role === 'assistant')) {
+			// render, so show the work happening where the reply will appear. Keyed on the
+			// last message, not on "any assistant exists", so later turns still load.
+			const last = state.messages[state.messages.length - 1];
+			if (state.busy && last && last.role === 'user') {
 				scroll.appendChild(renderBusy());
 			}
 		}
@@ -191,6 +193,10 @@
 		return `<span class="chip"><span class="chip-label">&lt;/&gt; ${esc(label)}</span></span>`;
 	}
 
+	function skillChipHtml(id) {
+		return `<span class="chip skill-chip"><span class="chip-label">/${esc(id)}</span></span>`;
+	}
+
 	function renderBusy() {
 		return h(`<div class="node assistant busy-node">
 			<div class="busy-row"><span class="spinner"></span></div>
@@ -202,7 +208,7 @@
 		return h(`<div class="node user">
 			<div class="user-time">${esc(time)}</div>
 			<div class="user-card">
-				${msg.chips && msg.chips.length ? `<div class="chips">${msg.chips.map(chipHtml).join('')}</div>` : ''}
+				${(msg.chips && msg.chips.length) || (msg.skills && msg.skills.length) ? `<div class="chips">${(msg.skills || []).map(skillChipHtml).join('')}${(msg.chips || []).map(chipHtml).join('')}</div>` : ''}
 				<div class="user-text">${inlineMd(msg.text || '')}</div>
 			</div>
 		</div>`);
@@ -240,7 +246,9 @@
 		}
 		if (item.kind === 'tool') {
 			const target = toolTarget(item);
-			return `<details class="tool ${item.status}" data-key="${esc2(item.key)}">
+			// Finished tools show their result by default; only in-flight calls stay folded.
+			const open = item.status !== 'running' ? ' open' : '';
+			return `<details class="tool ${item.status}" data-key="${esc2(item.key)}"${open}>
 				<summary><span class="dot ${item.status === 'running' ? 'pulse' : ''}"></span><span class="tool-name">${esc(item.name)}</span><span class="tool-target">${esc(target)}</span><span class="chev">&#x203A;</span></summary>
 				<div class="tool-body">
 					<div class="io"><span class="io-lbl">IN</span><pre>${esc(JSON.stringify(item.input ?? item.inputText ?? {}, null, 2))}</pre></div>
@@ -311,6 +319,7 @@
 			detectMention(ta);
 		};
 		ta.onkeydown = (e) => onInputKey(e, ta);
+		ta.onpaste = (e) => onPaste(e, ta);
 		setTimeout(() => {
 			if (panelKind) {
 				return; // the open panel owns focus
@@ -337,14 +346,6 @@
 				render();
 			};
 			uploadRow.appendChild(chip);
-		}
-		for (const id of skills) {
-			const chip = h(`<span class="chip skill-chip"><span class="chip-label">/${esc(id)}</span><button class="x" title="Remove">&#x2715;</button></span>`);
-			chip.querySelector('.x').onclick = () => {
-				skills = skills.filter((x) => x !== id);
-				render();
-			};
-			chipBox.appendChild(chip);
 		}
 		el.querySelector('#submitBtn').onclick = () => (state.busy ? send({ type: 'abort' }) : submit());
 		el.querySelector('#modeBtn').onclick = () => toggleMode();
@@ -379,6 +380,26 @@
 	}
 
 	// Triggers on a bare "@" or "/" token at the caret, for files and skills.
+	// Clipboard images cannot reach the server as files, so hand the bytes to the host.
+	function onPaste(e, ta) {
+		const items = e.clipboardData?.items || [];
+		const images = [...items].filter((i) => i.kind === 'file' && i.type.startsWith('image/'));
+		if (!images.length) {
+			return; // let text paste behave normally
+		}
+		e.preventDefault();
+		for (const item of images) {
+			const file = item.getAsFile();
+			if (!file) {
+				continue;
+			}
+			const reader = new FileReader();
+			reader.onload = () => send({ type: 'pasteImage', dataUrl: String(reader.result), name: file.name || undefined });
+			reader.readAsDataURL(file);
+		}
+		ta.focus();
+	}
+
 	function detectMention(ta) {
 		const before = ta.value.slice(0, ta.selectionStart);
 		const at = before.lastIndexOf('@');
@@ -603,12 +624,19 @@
 			return;
 		}
 		if (mention.kind === 'skill') {
-			if (!skills.includes(picked.id)) {
-				skills.push(picked.id);
+			// Skills read as Markdown in the prompt, the way the CLI shows them.
+			const insert = `/${picked.id} `;
+			inputText = inputText.slice(0, mention.start) + insert + inputText.slice(caret);
+			mention.open = false;
+			render();
+			const next = document.getElementById('input');
+			if (next) {
+				next.focus();
+				next.selectionStart = next.selectionEnd = mention.start + insert.length;
 			}
-		} else {
-			chips.push({ path: picked.path, name: picked.path.split('/').pop() });
+			return;
 		}
+		chips.push({ path: picked.path, name: picked.path.split('/').pop() });
 		mention.open = false;
 		render();
 	}
@@ -676,7 +704,11 @@
 		if (state.activeFile && !all.some((c) => c.path === state.activeFile)) {
 			all.unshift({ path: state.activeFile, name: state.activeFile.split('/').pop() });
 		}
-		send({ type: 'prompt', text, chips: all, skills: skills.slice(), uploads: uploads.map((u) => u.id) });
+		// Any /skill token left in the text is an attachment, same as picking it.
+		const mentioned = [...text.matchAll(/(^|\s)\/([a-z0-9][\w.-]*)/gi)].map((m) => m[2]);
+		const known = new Set(state.skills.map((s) => s.id));
+		const attached = [...new Set([...skills, ...mentioned.filter((id) => known.has(id))])];
+		send({ type: 'prompt', text, chips: all, skills: attached, uploads: uploads.map((u) => u.id) });
 		inputText = '';
 		chips = [];
 		skills = [];

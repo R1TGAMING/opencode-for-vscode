@@ -1198,7 +1198,8 @@ button {
 .chip.upload-chip {
 	background: var(--oc-bg-hover);
 	border-color: #52525b;
-  
+}
+
 /* ---------- loading ---------- */
 
 .spinner {
