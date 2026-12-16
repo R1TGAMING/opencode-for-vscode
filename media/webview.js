@@ -19,6 +19,7 @@
 		busy: false,
 		messages: [],
 		permissions: [],
+		forms: [],
 		activeFile: null,
 		error: null,
 	};
@@ -107,6 +108,10 @@
 			if (state.busy && last && last.role === 'user') {
 				scroll.appendChild(renderBusy());
 			}
+		}
+		// A pending question can arrive before the timeline has any message.
+		for (const form of state.forms || []) {
+			scroll.appendChild(renderForm(form));
 		}
 		app.appendChild(scroll);
 		app.appendChild(renderComposer());
@@ -214,9 +219,16 @@
 		</div>`);
 	}
 
+	function fmtTokens(n) {
+		return n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
+	}
+
 	function renderAssistant(msg) {
 		const items = msg.items || [];
+		const time = new Date(msg.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		const tok = msg.tokens ? `${fmtTokens(msg.tokens.input)} in &middot; ${fmtTokens(msg.tokens.output)} out` : '';
 		const el = h(`<div class="node assistant" data-mid="${esc(msg.id)}">
+			<div class="msg-meta"><span>${esc(time)}</span>${tok ? `<span class="msg-tok">${tok}</span>` : ''}</div>
 			${items.map(renderItem).join('')}
 		</div>`);
 		// Seed delta buffers so a later stream continues after a full re-render.
@@ -282,6 +294,47 @@
 				<button class="btn ghost" data-perm="${esc(perm.id)}" data-decision="reject">Reject</button>
 			</div>
 		</div>`);
+	}
+
+	// The question tool asks through the server's form API: options render as
+	// buttons, anything else as a text box. Radio group picks one value per field.
+	function renderForm(form) {
+		const fields = form.fields || [];
+		const rows = fields.map((f) => {
+			const label = `<div class="form-label">${esc(f.title || f.key)}</div>${f.description ? `<div class="form-desc">${esc(f.description)}</div>` : ''}`;
+			if (f.options?.length) {
+				return `<div class="form-field" data-key="${esc(f.key)}" data-type="${esc(f.type)}">${label}<div class="form-options">
+					${f.options.map((o) => `<button class="btn secondary form-opt" data-form="${esc(form.id)}" data-key="${esc(f.key)}" data-type="${esc(f.type)}" data-value="${esc(o.value)}" title="${esc(o.description || '')}">${esc(o.label)}</button>`).join('')}
+				</div></div>`;
+			}
+			return `<div class="form-field" data-key="${esc(f.key)}" data-type="${esc(f.type)}">${label}
+				<input class="form-input" data-key="${esc(f.key)}" placeholder="${esc(f.description || '')}" /></div>`;
+		}).join('');
+		return h(`<div class="perm form-card" data-form="${esc(form.id)}">
+			<div class="perm-head">${esc(form.title || 'Question')}</div>
+			${rows}
+			<div class="perm-actions">
+				<button class="btn primary" data-form-submit="${esc(form.id)}">Submit</button>
+				<button class="btn ghost" data-form-cancel="${esc(form.id)}">Dismiss</button>
+			</div>
+		</div>`);
+	}
+
+	function formAnswer(card) {
+		const answer = {};
+		for (const field of card.querySelectorAll('.form-field')) {
+			const key = field.dataset.key;
+			const picked = field.querySelector('.form-opt.picked');
+			if (picked) {
+				answer[key] = field.dataset.type === 'multiselect' ? [picked.dataset.value] : picked.dataset.value;
+				continue;
+			}
+			const input = field.querySelector('.form-input');
+			if (input && input.value.trim()) {
+				answer[key] = input.value.trim();
+			}
+		}
+		return answer;
 	}
 
 	// ---------- composer ----------
@@ -790,6 +843,25 @@
 			send({ type: 'permissionReply', requestID: permBtn.dataset.perm, decision: permBtn.dataset.decision });
 			return;
 		}
+		const formOpt = t.closest('.form-opt');
+		if (formOpt) {
+			for (const sib of formOpt.parentElement.querySelectorAll('.form-opt')) {
+				sib.classList.remove('picked');
+			}
+			formOpt.classList.add('picked');
+			return;
+		}
+		const formSubmit = t.closest('[data-form-submit]');
+		if (formSubmit) {
+			const card = formSubmit.closest('.form-card');
+			send({ type: 'formReply', formID: formSubmit.dataset.formSubmit, answer: formAnswer(card) });
+			return;
+		}
+		const formCancel = t.closest('[data-form-cancel]');
+		if (formCancel) {
+			send({ type: 'formReply', formID: formCancel.dataset.formCancel, answer: {}, cancel: true });
+			return;
+		}
 		const promptBtn = t.closest('[data-prompt]');
 		if (promptBtn) {
 			const text = promptBtn.dataset.prompt;
@@ -840,7 +912,11 @@
 				render();
 				break;
 			case 'message':
-				state.messages.push(msg.message);
+				if (state.messages.some((m) => m.id === msg.message.id)) {
+					state.messages = state.messages.map((m) => (m.id === msg.message.id ? msg.message : m));
+				} else {
+					state.messages.push(msg.message);
+				}
 				render();
 				break;
 			case 'delta': {

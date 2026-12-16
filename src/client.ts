@@ -119,6 +119,18 @@ export class OpenCodeClient {
 	replyPermission(sessionID: string, requestID: string, decision: 'once' | 'always' | 'reject') {
 		return this.post(`/api/session/${sessionID}/permission/${requestID}/reply`, { decision });
 	}
+	listForms(sessionID: string) {
+		return this.get<{ data: any[] }>(`/api/session/${sessionID}/form`);
+	}
+	replyForm(sessionID: string, formID: string, answer: Record<string, unknown>) {
+		return this.post(`/api/session/${sessionID}/form/${formID}/reply`, { answer });
+	}
+	cancelForm(sessionID: string, formID: string) {
+		return fetch(this.url(`/api/session/${sessionID}/form/${formID}`), {
+			method: 'DELETE',
+			headers: this.headers,
+		}).then(() => undefined);
+	}
 
 	/** Subscribe to the SSE stream. Returns an abort function. */
 	subscribe(onEvent: (event: any) => void, onClose: () => void): () => void {

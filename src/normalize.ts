@@ -9,6 +9,13 @@ export function contentText(content: any): string | undefined {
 	return parts.length ? parts.join('\n') : undefined;
 }
 
+function tokensOf(m: any): { input: number; output: number } | undefined {
+	if (!m?.tokens) {
+		return undefined;
+	}
+	return { input: Number(m.tokens.input) || 0, output: Number(m.tokens.output) || 0 };
+}
+
 export function fileChip(f: any): ContextChip {
 	const uri: string = f?.source?.uri || '';
 	const [base, query] = uri.split('?');
@@ -63,7 +70,7 @@ export function toChatMessage(m: any): ChatMessage | undefined {
 				});
 			}
 		});
-		return { id: m.id, role: 'assistant', time: m.time?.created ?? Date.now(), items };
+		return { id: m.id, role: 'assistant', time: m.time?.created ?? Date.now(), items, tokens: tokensOf(m) };
 	}
 	return undefined;
 }

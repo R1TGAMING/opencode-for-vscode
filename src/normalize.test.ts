@@ -65,6 +65,17 @@ test('text and reasoning keys do not collide', () => {
 	assert.deepEqual(m?.items?.map((i) => i.key), ['reasoning:0', 'text:0']);
 });
 
+test('assistant message maps token usage', () => {
+	const m = toChatMessage({
+		id: 'a3',
+		type: 'assistant',
+		time: { created: 1 },
+		content: [{ type: 'text', text: 'hi' }],
+		tokens: { input: 61935, output: 7, reasoning: 0, cache: { read: 384, write: 0 } },
+	});
+	assert.deepEqual(m?.tokens, { input: 61935, output: 7 });
+});
+
 test('upsertItem inserts once then replaces in place', () => {
 	const messages: any[] = [];
 	ensureMessage(messages, 'a1');

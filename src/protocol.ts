@@ -70,6 +70,7 @@ export interface ChatMessage {
 	chips?: ContextChip[];
 	skills?: string[];
 	items?: Item[];
+	tokens?: { input: number; output: number };
 }
 
 export interface PermissionRequest {
@@ -78,6 +79,31 @@ export interface PermissionRequest {
 	action: string;
 	resources: string[];
 	message?: string;
+}
+
+export interface FormOption {
+	value: string;
+	label: string;
+	description?: string;
+}
+
+export interface FormField {
+	key: string;
+	title?: string;
+	description?: string;
+	type: 'string' | 'number' | 'integer' | 'boolean' | 'multiselect' | 'external';
+	options?: FormOption[];
+	custom?: boolean;
+	default?: unknown;
+	required?: boolean;
+}
+
+/** Pending form from the server (the question tool renders as one). */
+export interface QuestionForm {
+	id: string;
+	sessionID: string;
+	title: string;
+	fields: FormField[];
 }
 
 export interface SessionState {
@@ -103,6 +129,7 @@ export interface UiState {
 	busy: boolean;
 	messages: ChatMessage[];
 	permissions: PermissionRequest[];
+	forms: QuestionForm[];
 	activeFile: string | null;
 	skills: SkillEntry[];
 	mcp: McpEntry[];
@@ -153,6 +180,7 @@ export type WebviewMessage =
 	| { type: 'switchModel'; model: ModelRef }
 	| { type: 'mode'; mode: Mode }
 	| { type: 'permissionReply'; requestID: string; decision: 'once' | 'always' | 'reject' }
+	| { type: 'formReply'; formID: string; answer: Record<string, unknown>; cancel?: boolean }
 	| { type: 'openFile'; path: string; line?: number }
 	| { type: 'findFiles'; queryId: number; query: string }
 	| { type: 'listDir'; queryId: number }

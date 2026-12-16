@@ -45,6 +45,7 @@ export class ChatController {
 		busy: false,
 		messages: [],
 		permissions: [],
+		forms: [],
 		activeFile: null,
 		skills: [],
 		mcp: [],
@@ -205,6 +206,7 @@ export class ChatController {
 			session: { id: s.id, title: s.title, agent: s.agent, model: s.model },
 			messages: [],
 			permissions: [],
+			forms: [],
 			busy: false,
 		});
 		const msgs = await this.client.sessionMessages(id);
@@ -218,6 +220,8 @@ export class ChatController {
 		this.patch({ messages });
 		const perms = await this.client.listPermissions().catch(() => ({ data: [] as any[] }));
 		this.patch({ permissions: perms.data.filter((p) => p.sessionID === id) });
+		const forms = await this.client.listForms(id).catch(() => ({ data: [] as any[] }));
+		this.patch({ forms: forms.data.filter((f) => f.sessionID === id) });
 	}
 
 	private async newSession(): Promise<void> {
@@ -289,9 +293,11 @@ export class ChatController {
 					message.items!.push({ key, kind, text: event.data.delta });
 				}
 				if (isNew) {
+					// The message already carries this delta; sending both doubles the text.
 					this.emit({ type: 'message', message });
+				} else {
+					this.emit({ type: 'delta', messageID: event.data.assistantMessageID, key, kind, text: event.data.delta });
 				}
-				this.emit({ type: 'delta', messageID: event.data.assistantMessageID, key, kind, text: event.data.delta });
 				break;
 			}
 			case 'session.text.ended':
@@ -361,6 +367,18 @@ export class ChatController {
 				this.emit({ type: 'item', messageID: event.data.assistantMessageID, key: existing.key, item: existing });
 				break;
 			}
+			case 'form.created': {
+				const form = event.data.form;
+				if (form.sessionID !== current) {
+					break;
+				}
+				this.patch({ forms: [...this.state.forms.filter((f) => f.id !== form.id), form] });
+				break;
+			}
+			case 'form.replied':
+			case 'form.cancelled':
+				this.patch({ forms: this.state.forms.filter((f) => f.id !== event.data.id) });
+				break;
 			case 'permission.asked': {
 				const req: PermissionRequest = {
 					id: event.data.id,
@@ -392,6 +410,8 @@ export class ChatController {
 			case 'session.execution.interrupted':
 			case 'session.idle':
 				this.patch({ busy: false });
+				// Token usage lands on the finished messages, so refetch them.
+				void this.reloadMessages();
 				break;
 			case 'session.created':
 			case 'session.renamed':
@@ -494,6 +514,14 @@ export class ChatController {
 					await this.client
 						.replyPermission(this.state.session.id, msg.requestID, msg.decision)
 						.catch(() => undefined);
+				}
+				break;
+			case 'formReply':
+				if (this.client && this.state.session) {
+					const reply = msg.cancel
+						? this.client.cancelForm(this.state.session.id, msg.formID)
+						: this.client.replyForm(this.state.session.id, msg.formID, msg.answer);
+					await reply.catch(() => undefined);
 				}
 				break;
 			case 'openFile':
