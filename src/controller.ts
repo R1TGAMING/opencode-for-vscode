@@ -136,7 +136,8 @@ export class ChatController {
 								.filter((a) => a.mode !== 'subagent' && !a.hidden)
 								.map((a) => ({ id: a.id, name: a.name, mode: a.mode, hidden: a.hidden })),
 							models: (models.data || [])
-								.filter((m) => m.enabled && m.type === 'chat')
+								// Some providers omit `type`; fall back to the text-output capability.
+								.filter((m) => m.enabled && (m.type === 'chat' || m.capabilities?.output?.includes('text')))
 								.map((m) => ({ id: m.id, modelID: m.modelID, providerID: m.providerID, name: m.name, variants: m.variants })),
 							skills: (skills.data || []).map((s) => ({ id: s.id, name: s.name, description: s.description })),
 							mcp: (mcp.data || []).map((m) => ({ name: m.title || m.name, status: m.status?.status, error: m.status?.error })),
@@ -406,12 +407,29 @@ export class ChatController {
 				this.patch({ busy: true });
 				break;
 			case 'session.execution.succeeded':
-			case 'session.execution.failed':
 			case 'session.execution.interrupted':
 			case 'session.idle':
 				this.patch({ busy: false });
 				// Token usage lands on the finished messages, so refetch them.
 				void this.reloadMessages();
+				break;
+			case 'session.step.failed':
+				this.patch({ error: { message: event.data.error?.message || 'Step failed.' } });
+				break;
+			case 'session.execution.failed':
+				this.patch({
+					busy: false,
+					error: { message: event.data.error?.message || 'Session failed.' },
+				});
+				void this.reloadMessages();
+				break;
+			case 'session.retry.scheduled':
+				this.patch({
+					busy: true,
+					error: {
+						message: `Retrying (attempt ${event.data.attempt})${event.data.error?.message ? `: ${event.data.error.message}` : ''}`,
+					},
+				});
 				break;
 			case 'session.created':
 			case 'session.renamed':
@@ -555,6 +573,9 @@ export class ChatController {
 				this.initialized = false;
 				await this.start();
 				break;
+			case 'dismissError':
+				this.patch({ error: null });
+				break;
 			default:
 				break;
 		}
@@ -574,7 +595,7 @@ export class ChatController {
 			skills,
 		};
 		const needsTitle = !this.state.session.title || /^untitled$/i.test(this.state.session.title);
-		this.patch({ messages: [...this.state.messages, userMessage], busy: true });
+		this.patch({ messages: [...this.state.messages, userMessage], busy: true, error: null });
 		if (needsTitle) {
 			const title = text.split('\n')[0].trim().slice(0, 60);
 			if (title) {

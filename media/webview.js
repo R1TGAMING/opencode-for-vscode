@@ -113,6 +113,9 @@
 		for (const form of state.forms || []) {
 			scroll.appendChild(renderForm(form));
 		}
+		if (state.error) {
+			scroll.appendChild(renderErrorBanner());
+		}
 		app.appendChild(scroll);
 		app.appendChild(renderComposer());
 		app.appendChild(h(`<div class="mcp-backdrop" id="mcpBackdrop" hidden></div>`));
@@ -172,6 +175,17 @@
 				<div class="error-body">${esc(state.error?.message || 'Unknown error')}</div>
 				<button class="btn primary" data-msg="${action}">${label}</button>
 			</div>
+		</div>`);
+	}
+
+	// Runtime failures (server down after start, failed turn, token limit) render in
+	// the timeline so the composer stays usable.
+	function renderErrorBanner() {
+		const msg = state.error?.message || 'Unknown error';
+		const limit = /token|context length|too many|limit exceeded|quota/i.test(msg);
+		return h(`<div class="err-banner">
+			<div class="err-head"><span>! ${limit ? 'Token limit reached' : 'Error'}</span><button class="icon" data-msg="dismissError" title="Dismiss">&#x2715;</button></div>
+			<div class="err-body">${esc(msg)}</div>
 		</div>`);
 	}
 
@@ -358,6 +372,7 @@
 				</div>
 				<div class="tb-right">
 					<button class="pill model" id="modelBtn" data-popover-anchor title="${esc(model ? model.providerID : '')}">${esc(modelName)}</button>
+					${variantsOf(model).length ? `<button class="pill effort ${model?.variant ? 'set' : ''}" id="effortBtn" data-popover-anchor title="Reasoning effort">${esc(model?.variant || 'default')}</button>` : ''}
 					<button class="pill mode ${state.mode === 'auto' ? 'auto' : ''}" id="modeBtn">${state.mode === 'auto' ? '&#x26A1; Auto' : 'Ask'}</button>
 					<button class="submit ${state.busy ? 'stop' : ''}" id="submitBtn" title="${state.busy ? 'Stop' : 'Send'}">${state.busy ? '<span class="spinner" aria-label="Working"></span>' : '&#x2191;'}</button>
 				</div>
@@ -404,6 +419,10 @@
 		el.querySelector('#modeBtn').onclick = () => toggleMode();
 		el.querySelector('#agentBtn').onclick = showAgentMenu;
 		el.querySelector('#modelBtn').onclick = () => openPanel('model');
+		const effortBtn = el.querySelector('#effortBtn');
+		if (effortBtn) {
+			effortBtn.onclick = () => openPanel('effort');
+		}
 		requestAnimationFrame(() => {
 			const m = document.getElementById('mention');
 			if (mention.open && m) {
@@ -476,6 +495,9 @@
 			}
 			if (!q || 'model'.startsWith(q)) {
 				pinned.push({ id: 'model', name: 'model', description: 'Switch model', panel: 'model' });
+			}
+			if (!q || 'effort'.startsWith(q)) {
+				pinned.push({ id: 'effort', name: 'effort', description: 'Reasoning effort level', panel: 'effort' });
 			}
 			mention.items = pinned.concat(state.skills.filter((s) => s.id.toLowerCase().includes(q)).slice(0, 20));
 			mention.index = 0;
@@ -575,9 +597,44 @@
 	function drawPanel(host) {
 		if (panelKind === 'model') {
 			drawModel(host);
+		} else if (panelKind === 'effort') {
+			drawEffort(host);
 		} else {
 			drawMcp(host);
 		}
+	}
+
+	// Effort levels come from the selected model's variants (the server's own
+	// vocabulary); picking one re-applies the model with that variant.
+	function variantsOf(ref) {
+		const m = ref && (state.models.find((x) => x.modelID === ref.id && x.providerID === ref.providerID) || state.models.find((x) => x.modelID === ref.id));
+		return (m?.variants || []).map((v) => v.id || v);
+	}
+
+	function drawEffort(host) {
+		if (!host) {
+			return;
+		}
+		const levels = variantsOf(state.session?.model);
+		const current = state.session?.model?.variant || 'default';
+		host.innerHTML =
+			`<div class="mcp-head"><span>Effort</span><span class="mcp-tally">${esc(state.session?.model?.id || '')}</span><button class="icon" id="effortClose" title="Close">&#x2715;</button></div>` +
+			(levels.length
+				? ['default', ...levels.filter((l) => l !== 'default')]
+						.map((l) => `<div class="mcp-row model-row ${l === current ? 'active' : ''}" data-effort="${esc(l)}"><span class="mcp-name">${esc(l)}</span>${l === current ? '<span class="mcp-status">active</span>' : ''}</div>`)
+						.join('')
+				: '<div class="mcp-row muted"><span class="mcp-name">This model has no effort levels</span></div>');
+		host.querySelectorAll('[data-effort]').forEach((row) => {
+			row.onclick = () => {
+				const model = state.session?.model;
+				if (model) {
+					const variant = row.dataset.effort === 'default' ? undefined : row.dataset.effort;
+					send({ type: 'switchModel', model: { id: model.id, providerID: model.providerID, variant } });
+				}
+				closePanel();
+			};
+		});
+		host.querySelector('#effortClose').onclick = () => closePanel();
 	}
 
 	function focusModelSearch() {
@@ -601,7 +658,6 @@
 			`<div class="mcp-search"><input id="modelSearch" type="text" placeholder="Search models..." value="${esc(modelQuery)}" /></div>` +
 			(rows.length
 				? rows
-						.slice(0, 60)
 						.map((m) => {
 							const active = current && current.id === m.modelID && current.providerID === m.providerID;
 							const label = m.providerID === 'opencode' ? m.name : `${m.providerID} / ${m.name}`;
@@ -745,7 +801,7 @@
 			return;
 		}
 		// Sending a command alone opens its panel instead of prompting.
-		const cmd = text.match(/^\/(mcp|model)$/i);
+		const cmd = text.match(/^\/(mcp|model|effort)$/i);
 		if (cmd) {
 			inputText = '';
 			chips = [];

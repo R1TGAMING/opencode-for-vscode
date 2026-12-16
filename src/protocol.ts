@@ -185,6 +185,7 @@ export type WebviewMessage =
 	| { type: 'findFiles'; queryId: number; query: string }
 	| { type: 'listDir'; queryId: number }
 	| { type: 'refreshMcp' }
+	| { type: 'dismissError' }
 	| { type: 'openConfig' }
 	| { type: 'openInEditor' }
 	| { type: 'hide' }
