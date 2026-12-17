@@ -16,6 +16,11 @@ function tokensOf(m: any): { input: number; output: number } | undefined {
 	return { input: Number(m.tokens.input) || 0, output: Number(m.tokens.output) || 0 };
 }
 
+export function isChatModel(m: any): boolean {
+	// Some providers omit `type`; fall back to the text-output capability.
+	return Boolean(m?.enabled && (m.type === 'chat' || m.capabilities?.output?.includes('text')));
+}
+
 export function fileChip(f: any): ContextChip {
 	const uri: string = f?.source?.uri || '';
 	const [base, query] = uri.split('?');

@@ -1,7 +1,7 @@
 // Unit checks for pure payload normalization. Run: npm run test:unit
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureMessage, fileChip, toChatMessage, upsertItem } from './normalize';
+import { ensureMessage, fileChip, isChatModel, toChatMessage, upsertItem } from './normalize';
 
 test('user message keeps chips with line ranges', () => {
 	const m = toChatMessage({
@@ -74,6 +74,12 @@ test('assistant message maps token usage', () => {
 		tokens: { input: 61935, output: 7, reasoning: 0, cache: { read: 384, write: 0 } },
 	});
 	assert.deepEqual(m?.tokens, { input: 61935, output: 7 });
+});
+
+test('chat model without type passes via text output capability', () => {
+	assert.equal(isChatModel({ enabled: true, capabilities: { output: ['text'] } }), true);
+	assert.equal(isChatModel({ enabled: false, type: 'chat' }), false);
+	assert.equal(isChatModel({ enabled: true, capabilities: { output: ['image'] } }), false);
 });
 
 test('upsertItem inserts once then replaces in place', () => {

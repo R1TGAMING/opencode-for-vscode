@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { OpenCodeClient } from './client';
-import { ensureMessage, toChatMessage, upsertItem } from './normalize';
+import { ensureMessage, isChatModel, toChatMessage, upsertItem } from './normalize';
 import {
 	ChatMessage,
 	ContextChip,
@@ -130,14 +130,14 @@ export class ChatController {
 						this.client.listSkills(),
 						this.client.listMcp().catch(() => ({ data: [] as any[] })),
 					]);
-					if (agents.data?.length || models.data?.length) {
+					// Wait for both: agents load before custom providers' models do.
+					if (agents.data?.length && models.data?.length) {
 						this.patch({
 							agents: (agents.data || [])
 								.filter((a) => a.mode !== 'subagent' && !a.hidden)
 								.map((a) => ({ id: a.id, name: a.name, mode: a.mode, hidden: a.hidden })),
 							models: (models.data || [])
-								// Some providers omit `type`; fall back to the text-output capability.
-								.filter((m) => m.enabled && (m.type === 'chat' || m.capabilities?.output?.includes('text')))
+								.filter(isChatModel)
 								.map((m) => ({ id: m.id, modelID: m.modelID, providerID: m.providerID, name: m.name, variants: m.variants })),
 							skills: (skills.data || []).map((s) => ({ id: s.id, name: s.name, description: s.description })),
 							mcp: (mcp.data || []).map((m) => ({ name: m.title || m.name, status: m.status?.status, error: m.status?.error })),
@@ -151,6 +151,8 @@ export class ChatController {
 			}
 			// The server indexes skills lazily, so the first answer can be partial.
 			void this.refreshSkills();
+			// Custom providers can register after the first model list; re-check shortly.
+			setTimeout(() => void this.refreshModels(), 2000);
 			await this.refreshSessions();
 			const first = this.state.sessions[0];
 			if (first) {
@@ -160,6 +162,22 @@ export class ChatController {
 			}
 		} catch (err: any) {
 			this.patch({ error: { message: err.message || String(err), action: 'retry' } });
+		}
+	}
+
+	private async refreshModels(): Promise<void> {
+		if (!this.client) {
+			return;
+		}
+		try {
+			const res = await this.client.listModels();
+			this.patch({
+				models: (res.data || [])
+					.filter(isChatModel)
+					.map((m) => ({ id: m.id, modelID: m.modelID, providerID: m.providerID, name: m.name, variants: m.variants })),
+			});
+		} catch {
+			// keep the last known list
 		}
 	}
 
@@ -441,6 +459,10 @@ export class ChatController {
 				break;
 			case 'skill.updated':
 				void this.refreshSkills();
+				break;
+			case 'provider.updated':
+			case 'model.updated':
+				void this.refreshModels();
 				break;
 			default:
 				break;
